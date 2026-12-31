@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any, Callable
@@ -10,7 +11,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .const import DOMAIN
+from .const import (
+    AI_SCHEDULE_MANUAL,
+    DEFAULT_GEMINI_MODEL,
+    DOMAIN,
+)
+from .gemini_agent import GeminiInvestmentReviewer
 from .market_data import MarketDataFetcher
 from .storage import LocalInvestmentStorage
 
@@ -18,13 +24,18 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Kombiniert lokale Bestands-/Signaldaten mit Live-Marktdaten in EUR."""
+    """Kombiniert lokale Bestands-/Signaldaten mit Live-Marktdaten in EUR und Gemini-KI."""
 
     def __init__(
         self,
         hass: HomeAssistant,
         storage: LocalInvestmentStorage,
         scan_interval_minutes: int,
+        *,
+        gemini_api_key: str = "",
+        gemini_model: str = DEFAULT_GEMINI_MODEL,
+        ai_schedule: str = AI_SCHEDULE_MANUAL,
+        ai_google_search: bool = True,
     ) -> None:
         super().__init__(
             hass,
@@ -32,11 +43,93 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=DOMAIN,
             update_interval=timedelta(minutes=scan_interval_minutes),
         )
+        session = async_get_clientsession(hass)
         self.storage = storage
-        self.fetcher = MarketDataFetcher(async_get_clientsession(hass))
+        self.fetcher = MarketDataFetcher(session)
         self._fetcher = self.fetcher
+        self._reviewer = GeminiInvestmentReviewer(session)
+        self._ai_lock = asyncio.Lock()
+        self._gemini_api_key = (gemini_api_key or "").strip()
+        self._gemini_model = (gemini_model or DEFAULT_GEMINI_MODEL).strip()
+        self._ai_schedule = ai_schedule or AI_SCHEDULE_MANUAL
+        self._ai_google_search = bool(ai_google_search)
+        self.ai_status: dict[str, Any] = {
+            "state": "Bereit" if self._gemini_api_key else "API-Key fehlt",
+            "running": False,
+            "api_key_configured": bool(self._gemini_api_key),
+            "model": self._gemini_model,
+            "schedule": self._ai_schedule,
+            "google_search": self._ai_google_search,
+            "last_run": None,
+            "last_mode": None,
+            "summary": None,
+            "sources_count": 0,
+            "last_error": None,
+        }
         self._dynamic_entity_callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._last_quotes: dict[str, dict[str, Any]] = {}
+
+    async def async_run_ai_review(self, mode: str = "slim") -> dict[str, Any]:
+        """Führt einen V16.37/V16.38-Prüflauf über Gemini aus und schreibt das Ergebnis ins Dashboard."""
+        if not self._gemini_api_key:
+            self.ai_status.update(
+                {
+                    "state": "API-Key fehlt",
+                    "running": False,
+                    "last_error": "Bitte Gemini API-Key unter Einstellungen -> Geräte & Dienste -> Investment-Agent -> Konfigurieren eintragen.",
+                }
+            )
+            self.async_update_listeners()
+            return self.ai_status
+
+        if self._ai_lock.locked():
+            return self.ai_status
+
+        async with self._ai_lock:
+            self.ai_status.update(
+                {
+                    "state": "Prüft mit Gemini …",
+                    "running": True,
+                    "last_mode": mode,
+                    "last_error": None,
+                }
+            )
+            self.async_update_listeners()
+            try:
+                if not self.data:
+                    await self.async_refresh()
+                result, sources_count = await self._reviewer.run_review(
+                    api_key=self._gemini_api_key,
+                    model=self._gemini_model,
+                    use_google_search=self._ai_google_search,
+                    coord_data=self.data or {},
+                    mode=mode,
+                )
+                await self.hass.async_add_executor_job(self.storage.update_signals, result)
+                self.ai_status.update(
+                    {
+                        "state": "OK",
+                        "running": False,
+                        "last_run": datetime.now(timezone.utc).isoformat(),
+                        "last_mode": mode,
+                        "summary": result.get("run_summary"),
+                        "sources_count": sources_count,
+                        "last_error": None,
+                    }
+                )
+                await self.async_request_refresh()
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("Gemini-Prüflauf fehlgeschlagen: %s", err)
+                self.ai_status.update(
+                    {
+                        "state": "Fehler",
+                        "running": False,
+                        "last_run": datetime.now(timezone.utc).isoformat(),
+                        "last_error": str(err)[:240],
+                    }
+                )
+                self.async_update_listeners()
+            return self.ai_status
 
     def register_entity_sync_callback(
         self, callback: Callable[[dict[str, Any]], None]
@@ -224,7 +317,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             restwert = bool(p.get("restwertregel"))
             day = abs(float(p.get("tagesaenderung_prozent") or 0.0))
             if not restwert:
-                # Substanzielle Position / Klumpenrisiko (z. B. Fortescue, Venture Global, Carbios)
+                # Substanzielle Position / Klumpenrisiko
                 base = 64 + min(18, int(anteil * 1.6)) + (4 if day >= 5 else 0)
                 return min(88, base)
             # Restwert-Mikrocap (geringeres absolutes Portfoliorisiko nach V16.37 Restwertregel)

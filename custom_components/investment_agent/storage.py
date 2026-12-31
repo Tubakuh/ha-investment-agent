@@ -238,15 +238,34 @@ class LocalInvestmentStorage:
             for pos in portfolio.get("positionen", []):
                 upd = status_updates.get(pos.get("name")) or status_updates.get(pos.get("slug"))
                 if upd:
-                    for key in ("kategorie", "aktion_label", "begruendung", "koenigs_score", "restwertregel"):
+                    for key in (
+                        "kategorie",
+                        "aktion_label",
+                        "begruendung",
+                        "koenigs_score",
+                        "restwertregel",
+                        "wichtigkeit_prozent",
+                    ):
                         if key in upd:
                             pos[key] = upd[key]
             self._write_json(self.portfolio_path, portfolio)
 
+        # Falls Watchlist-Updates mitgeschickt wurden, diese lokal in watchlist_slots.json spiegeln
+        wl_updates: dict[str, dict[str, Any]] = payload.get("watchlist_updates") or {}
+        if wl_updates:
+            wl = self.load_watchlist()
+            for slot in wl.get("slots", []):
+                upd = wl_updates.get(slot.get("name")) or wl_updates.get(slot.get("slug"))
+                if upd:
+                    for key in ("kategorie", "wichtigkeit_prozent", "begruendung", "bedingung"):
+                        if key in upd:
+                            slot[key] = upd[key]
+            self._write_json(self.watchlist_path, wl)
+
         self.append_journal(
             status=f"SIGNALS_UPDATE {merged.get('run_id', '')}",
             orders=f"Verkaufen={len(merged.get('verkaufen', []))}, Kaufen={len(merged.get('kaufen', []))}",
-            quelle="Webhook / Service update_signals",
+            quelle=f"Gemini / Webhook ({merged.get('model', 'update_signals')})",
         )
         return merged
 

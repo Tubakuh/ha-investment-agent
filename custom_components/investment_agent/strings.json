@@ -7,12 +7,42 @@
         "data": {
           "scan_interval": "Kurs-Abrufintervall (Minuten)",
           "webhook_id": "Geheime Webhook-ID (für Nabu Casa / externen Push)",
-          "webhook_local_only": "Webhook nur lokal im Heimnetz erlauben (für Nabu Casa deaktiviert lassen)"
+          "webhook_local_only": "Webhook nur lokal im Heimnetz erlauben (für Nabu Casa deaktiviert lassen)",
+          "gemini_api_key": "Gemini API-Key (optional, für automatische KI-Prüfläufe)",
+          "gemini_model": "Gemini-Modell",
+          "ai_schedule": "Automatischer KI-Prüftakt",
+          "ai_google_search": "Google-Suche (Live-News & Risiken) für Gemini aktivieren"
         }
       }
     },
     "abort": {
       "single_instance_allowed": "Investment-Agent V16.38 ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Gemini KI & Zeitplan konfigurieren",
+        "description": "Hinterlege deinen Google AI Studio (Gemini) API-Key und wähle, wie oft Gemini deine Positionen automatisch nach V16.38 prüfen soll. Der Key bleibt lokal verschlüsselt in Home Assistant.",
+        "data": {
+          "scan_interval": "Kurs-Abrufintervall (Minuten)",
+          "gemini_api_key": "Gemini API-Key (Google AI Studio)",
+          "gemini_model": "Gemini-Modell (empfohlen: gemini-2.5-flash)",
+          "ai_schedule": "Automatischer KI-Prüftakt",
+          "ai_google_search": "Google-Suche (Live-News & Risiken) für Gemini aktivieren"
+        }
+      }
+    }
+  },
+  "selector": {
+    "ai_schedule": {
+      "options": {
+        "manual": "Nur manuell (per Dashboard-Button oder Aktion)",
+        "market_hourly": "Börsenzeiten stündlich (:15, Mo–Fr 08:15–22:15 + Sa/So 10:15 & 18:15)",
+        "every_4h": "Alle 4 Stunden rund um die Uhr (:15)",
+        "twice_daily": "2× täglich (09:15 & 16:15)",
+        "daily": "1× täglich (16:15 nach US-Eröffnung)"
+      }
     }
   }
 }

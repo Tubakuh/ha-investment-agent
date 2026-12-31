@@ -15,13 +15,38 @@ CONF_SCAN_INTERVAL = "scan_interval"
 CONF_WEBHOOK_ID = "webhook_id"
 CONF_WEBHOOK_LOCAL_ONLY = "webhook_local_only"
 
+# Gemini KI-Automatik (v1.3.0)
+CONF_GEMINI_API_KEY = "gemini_api_key"
+CONF_GEMINI_MODEL = "gemini_model"
+CONF_AI_SCHEDULE = "ai_schedule"
+CONF_AI_GOOGLE_SEARCH = "ai_google_search"
+
 DEFAULT_SCAN_INTERVAL_MINUTES = 15
 MIN_SCAN_INTERVAL_MINUTES = 5
 MAX_SCAN_INTERVAL_MINUTES = 120
 MAX_WATCHLIST_SLOTS = 10
 
-# Fallback-EZB-Referenzkurse (Stand 24.12.2026 aus Prüfprotokoll),
-# werden im Betrieb live über Yahoo FX-Paare (EURxxx=X) aktualisiert.
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash-lite",
+]
+
+AI_SCHEDULE_MANUAL = "manual"
+AI_SCHEDULE_MARKET_HOURLY = "market_hourly"
+AI_SCHEDULE_EVERY_4H = "every_4h"
+AI_SCHEDULE_TWICE_DAILY = "twice_daily"
+AI_SCHEDULE_DAILY = "daily"
+
+AI_SCHEDULES = [
+    AI_SCHEDULE_MANUAL,
+    AI_SCHEDULE_MARKET_HOURLY,
+    AI_SCHEDULE_EVERY_4H,
+    AI_SCHEDULE_TWICE_DAILY,
+    AI_SCHEDULE_DAILY,
+]
+
 FALLBACK_FX_RATES_PER_EUR: dict[str, float] = {
     "EUR": 1.0,
     "USD": 1.0678,

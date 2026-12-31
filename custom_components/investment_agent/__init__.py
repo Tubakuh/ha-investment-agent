@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import logging
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,8 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.util import dt as dt_util
 
 from .api import (
     InvestmentAgentAISnapshotView,
@@ -21,9 +24,19 @@ from .api import (
     InvestmentAgentImportView,
 )
 from .const import (
+    AI_SCHEDULE_DAILY,
+    AI_SCHEDULE_EVERY_4H,
+    AI_SCHEDULE_MANUAL,
+    AI_SCHEDULE_MARKET_HOURLY,
+    AI_SCHEDULE_TWICE_DAILY,
+    CONF_AI_GOOGLE_SEARCH,
+    CONF_AI_SCHEDULE,
+    CONF_GEMINI_API_KEY,
+    CONF_GEMINI_MODEL,
     CONF_SCAN_INTERVAL,
     CONF_WEBHOOK_ID,
     CONF_WEBHOOK_LOCAL_ONLY,
+    DEFAULT_GEMINI_MODEL,
     DEFAULT_SCAN_INTERVAL_MINUTES,
     DOMAIN,
     FRONTEND_CARD_URL,
@@ -39,6 +52,7 @@ SERVICE_SET_POSITION = "set_position"
 SERVICE_SET_WATCHLIST_SLOT = "set_watchlist_slot"
 SERVICE_REFRESH_NOW = "refresh_now"
 SERVICE_UPDATE_SIGNALS = "update_signals"
+SERVICE_RUN_AI_REVIEW = "run_ai_review"
 
 SET_POSITION_SCHEMA = vol.Schema(
     {
@@ -80,23 +94,89 @@ UPDATE_SIGNALS_SCHEMA = vol.Schema(
         vol.Optional("kaufen"): list,
         vol.Optional("schlussuebersicht"): dict,
         vol.Optional("position_updates"): dict,
+        vol.Optional("watchlist_updates"): dict,
     },
     extra=vol.ALLOW_EXTRA,
 )
 
+RUN_AI_REVIEW_SCHEMA = vol.Schema(
+    {
+        vol.Optional("mode", default="full"): vol.In(["slim", "full"]),
+    }
+)
+
+
+def should_run_scheduled_review(schedule: str, local_now: datetime) -> bool:
+    """Prüft zur Minute :15, ob laut gewähltem Takt jetzt ein automatischer Gemini-Lauf fällig ist."""
+    hour = local_now.hour
+    weekday = local_now.weekday()  # 0=Mo .. 6=So
+
+    if schedule == AI_SCHEDULE_MANUAL:
+        return False
+    if schedule == AI_SCHEDULE_MARKET_HOURLY:
+        if weekday < 5:
+            return 8 <= hour <= 22
+        return hour in (10, 18)
+    if schedule == AI_SCHEDULE_EVERY_4H:
+        return hour % 4 == 0
+    if schedule == AI_SCHEDULE_TWICE_DAILY:
+        return hour in (9, 16)
+    if schedule == AI_SCHEDULE_DAILY:
+        return hour == 16
+    return False
+
+
+async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Lädt die Integration sofort neu, wenn Gemini-Key oder Zeitplan geändert wurden."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Initialisiert lokalen Speicher, Live-Coordinator, Nabu-Casa-Webhook, Dienste & Karte."""
+    """Initialisiert lokalen Speicher, Live-Coordinator, Gemini-Zeitplan, Webhook & Dienste."""
     hass.data.setdefault(DOMAIN, {})
+    cfg = {**entry.data, **entry.options}
 
     seed_dir = Path(__file__).parent / "seed_data"
     storage = LocalInvestmentStorage(Path(hass.config.config_dir), seed_dir)
     await hass.async_add_executor_job(storage.ensure_initialized)
 
-    scan_interval = int(entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES))
-    coordinator = InvestmentAgentCoordinator(hass, storage, scan_interval)
+    scan_interval = int(cfg.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES))
+    gemini_key = str(cfg.get(CONF_GEMINI_API_KEY, "")).strip()
+    gemini_model = str(cfg.get(CONF_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)).strip()
+    ai_schedule = str(cfg.get(CONF_AI_SCHEDULE, AI_SCHEDULE_MARKET_HOURLY))
+    ai_google_search = bool(cfg.get(CONF_AI_GOOGLE_SEARCH, True))
+
+    coordinator = InvestmentAgentCoordinator(
+        hass,
+        storage,
+        scan_interval,
+        gemini_api_key=gemini_key,
+        gemini_model=gemini_model,
+        ai_schedule=ai_schedule,
+        ai_google_search=ai_google_search,
+    )
     await coordinator.async_config_entry_first_refresh()
     hass.data[DOMAIN][entry.entry_id] = coordinator
+
+    # Optionen-Änderungen live übernehmen
+    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+
+    # Automatischer Gemini-Zeitplan zur Minute :15 (lokale HA-Zeitzone)
+    async def _scheduled_ai_tick(_now: datetime) -> None:
+        if not gemini_key:
+            return
+        local_now = dt_util.now()
+        if should_run_scheduled_review(ai_schedule, local_now):
+            _LOGGER.info(
+                "Starte automatischen Gemini-Prüflauf (Takt=%s, Stunde=%02d:15)",
+                ai_schedule,
+                local_now.hour,
+            )
+            hass.async_create_task(coordinator.async_run_ai_review(mode="slim"))
+
+    entry.async_on_unload(
+        async_track_time_change(hass, _scheduled_ai_tick, minute=15, second=0)
+    )
 
     # Statische Lovelace-Card registrieren (Zero-HACS)
     card_path = Path(__file__).parent / "www" / "investment-agent-card.js"
@@ -106,7 +186,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 [StaticPathConfig(FRONTEND_CARD_URL, str(card_path), cache_headers=False)]
             )
         except RuntimeError:
-            # Bereits registriert (z. B. nach Reload)
             pass
 
     # Authentifizierte KI- & Chart-Endpunkte registrieren
@@ -141,11 +220,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _handle_webhook,
             local_only=local_only,
         )
-        _LOGGER.info(
-            "Investment-Agent Webhook registriert (local_only=%s). URL-Pfad: /api/webhook/%s",
-            local_only,
-            webhook_id,
-        )
 
     # Home-Assistant-Dienste registrieren
     async def _svc_set_position(call: ServiceCall) -> None:
@@ -167,6 +241,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await hass.async_add_executor_job(storage.update_signals, dict(call.data))
         await coordinator.async_request_refresh()
 
+    async def _svc_run_ai_review(call: ServiceCall) -> None:
+        mode = str(call.data.get("mode", "full"))
+        hass.async_create_task(coordinator.async_run_ai_review(mode=mode))
+
     hass.services.async_register(
         DOMAIN, SERVICE_SET_POSITION, _svc_set_position, schema=SET_POSITION_SCHEMA
     )
@@ -177,13 +255,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(
         DOMAIN, SERVICE_UPDATE_SIGNALS, _svc_update_signals, schema=UPDATE_SIGNALS_SCHEMA
     )
+    hass.services.async_register(
+        DOMAIN, SERVICE_RUN_AI_REVIEW, _svc_run_ai_review, schema=RUN_AI_REVIEW_SCHEMA
+    )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Entlädt Plattformen, Dienste und Webhook sauber."""
+    """Entlädt Plattformen und Webhook sauber."""
     webhook_id: str | None = entry.data.get(CONF_WEBHOOK_ID)
     if webhook_id:
         webhook.async_unregister(hass, webhook_id)

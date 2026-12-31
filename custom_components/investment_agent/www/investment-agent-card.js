@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.2.0";
+const CARD_VERSION = "v1.3.0";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -17,6 +17,14 @@ const TF_LABELS = {
   "1w": "1 Woche",
   "1m": "1 Monat",
   "1y": "1 Jahr",
+};
+
+const SCHEDULE_LABELS = {
+  manual: "Nur manuell",
+  market_hourly: "Börsenzeiten stündlich (:15)",
+  every_4h: "Alle 4 Std. (:15)",
+  twice_daily: "2× täglich (09:15 & 16:15)",
+  daily: "1× täglich (16:15)",
 };
 
 class InvestmentAgentPortfolioCard extends HTMLElement {
@@ -94,6 +102,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         "sensor.investment_agent_depot_ing",
         "sensor.investment_agent_depot_bison",
         "sensor.investment_agent_watchlist",
+        "sensor.investment_agent_ki_status",
       ]) {
         const st = states[k];
         if (st) parts.push(`${k}:${st.state}:${st.last_updated}`);
@@ -162,6 +171,18 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         this._refreshing = false;
         this._render();
       }, 1500);
+    }
+  }
+
+  async _triggerAiReview(event) {
+    event.stopPropagation();
+    if (!this._hass) return;
+    const ki = this._hass.states["sensor.investment_agent_ki_status"];
+    if (ki && ki.attributes && ki.attributes.running) return;
+    try {
+      await this._hass.callService("investment_agent", "run_ai_review", { mode: "full" });
+    } catch (_err) {
+      // ignorieren
     }
   }
 
@@ -587,6 +608,39 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           .join("")
       : `<div class="empty">Keine Einträge in dieser Filtergruppe.</div>`;
 
+    const ki = this._hass?.states["sensor.investment_agent_ki_status"];
+    const kiAttrs = (ki && ki.attributes) || {};
+    const kiRunning = Boolean(kiAttrs.running);
+    const kiHasKey = Boolean(kiAttrs.api_key_configured);
+    const kiSched = SCHEDULE_LABELS[kiAttrs.schedule] || "Börsenzeiten (:15)";
+    const kiLastRun = kiAttrs.last_run
+      ? new Date(kiAttrs.last_run).toLocaleString("de-DE", {
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : null;
+
+    const kiBarHtml = kiHasKey
+      ? `<div class="ki-bar" data-entity="sensor.investment_agent_ki_status">
+           <div class="ki-left">
+             <strong>🤖 Gemini (${kiAttrs.model || "gemini-2.5-flash"}):</strong>
+             <span>${kiRunning ? "Prüft gerade dein Depot …" : (kiAttrs.summary || `Status: ${ki?.state || "Bereit"}`)}</span>
+             ${kiAttrs.last_error ? `<span class="neg"> · Fehler: ${kiAttrs.last_error}</span>` : ""}
+           </div>
+           <div class="ki-meta">
+             <span>Takt: ${kiSched}</span>
+             ${kiLastRun ? `<span>· Letzter Lauf: ${kiLastRun}${kiAttrs.sources_count ? ` (${kiAttrs.sources_count} Quellen)` : ""}</span>` : ""}
+           </div>
+         </div>`
+      : `<div class="ki-bar ki-setup">
+           <div class="ki-left">
+             <strong>🤖 Automatischer Gemini-Prüflauf bereit:</strong>
+             <span>Trage deinen Gemini API-Key unter <em>Einstellungen → Geräte & Dienste → Investment-Agent V16.38 → Konfigurieren</em> ein, um den automatischen Takt & Button zu aktivieren.</span>
+           </div>
+         </div>`;
+
     return `
       <div class="hero">
         <div class="hero-main" data-entity="sensor.investment_agent_depot_gesamt" title="Klick für Gesamtdepot-Verlauf">
@@ -622,10 +676,16 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
               <div class="kpi-lbl">Kauf prüfen</div>
             </div>
           </div>
-          <button class="refresh-btn" data-refresh="1">${this._refreshing ? "↻ Aktualisiere Kurse …" : "↻ Kurse jetzt aktualisieren"}</button>
+          <div class="btn-row">
+            <button class="ai-btn ${kiRunning ? "ai-running" : ""}" data-ai-run="1" ${!kiHasKey || kiRunning ? "disabled" : ""}>
+              ${kiRunning ? "🤖 Gemini prüft …" : "🤖 KI-Prüflauf (V16.38)"}
+            </button>
+            <button class="refresh-btn" data-refresh="1">${this._refreshing ? "↻ Aktualisiere …" : "↻ Kurse"}</button>
+          </div>
         </div>
       </div>
 
+      ${kiBarHtml}
       ${summaryBanner}
 
       <div class="rank-head">
@@ -962,8 +1022,19 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .kpi-amber .kpi-num { color: #f59e0b; }
         .kpi-blue .kpi-num { color: #3b82f6; }
 
+        .btn-row { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+        .ai-btn {
+          border: 1px solid var(--primary-color);
+          background: var(--primary-color);
+          color: var(--text-primary-color, #fff);
+          border-radius: 8px;
+          padding: 5px 12px;
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .ai-btn[disabled] { opacity: 0.45; cursor: not-allowed; }
         .refresh-btn {
-          align-self: flex-end;
           border: 1px solid var(--divider-color);
           background: var(--secondary-background-color, rgba(127,127,127,0.08));
           color: var(--primary-text-color);
@@ -973,6 +1044,24 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           cursor: pointer;
         }
         .refresh-btn:hover { border-color: var(--primary-color); }
+
+        .ki-bar {
+          margin-top: 12px;
+          padding: 9px 12px;
+          border-radius: 10px;
+          font-size: 12px;
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          cursor: pointer;
+          background: rgba(59,130,246,0.09);
+          border: 1px solid rgba(59,130,246,0.35);
+          color: var(--primary-text-color);
+        }
+        .ki-setup { cursor: default; border-style: dashed; }
+        .ki-meta { font-size: 11px; color: var(--secondary-text-color); white-space: nowrap; }
 
         /* Summary & Ranked % List */
         .summary-banner {
@@ -1195,6 +1284,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     });
     this.shadowRoot.querySelectorAll("[data-refresh]").forEach((btn) => {
       btn.addEventListener("click", (e) => this._triggerRefresh(e));
+    });
+    this.shadowRoot.querySelectorAll("[data-ai-run]").forEach((btn) => {
+      btn.addEventListener("click", (e) => this._triggerAiReview(e));
     });
     this.shadowRoot.querySelectorAll("[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => {

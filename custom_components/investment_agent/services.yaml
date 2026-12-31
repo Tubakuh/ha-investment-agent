@@ -121,3 +121,21 @@ refresh_now:
 update_signals:
   name: Kauf-/Verkaufsempfehlungen einspielen
   description: Aktualisiert freigegebene Kauf-/Verkaufssignale, Schlussübersicht und Positions-Bewertungen.
+
+run_ai_review:
+  name: Gemini KI-Prüflauf (V16.38) jetzt starten
+  description: >
+    Startet sofort einen V16.38-Prüflauf über die konfigurierte Gemini API
+    (inkl. Google-Suche falls aktiviert) und aktualisiert Dashboard & Protokoll.
+  fields:
+    mode:
+      name: Prüfmodus
+      default: "full"
+      selector:
+        select:
+          options:
+            - label: "Ausführlicher Tiefenlauf (V16.38)"
+              value: "full"
+            - label: "Schlanker Frühwarnlauf (V16.37)"
+              value: "slim"
+

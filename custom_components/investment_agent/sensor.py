@@ -44,6 +44,7 @@ async def async_setup_entry(
         InvestmentDepotTotalSensor(coordinator, entry.entry_id, "ing_eur", "Depot ING", "mdi:bank"),
         InvestmentDepotTotalSensor(coordinator, entry.entry_id, "bison_eur", "Depot BISON", "mdi:bitcoin"),
         InvestmentWatchlistOverviewSensor(coordinator, entry.entry_id),
+        InvestmentAIStatusSensor(coordinator, entry.entry_id),
     ]
     async_add_entities(static_entities)
 
@@ -423,3 +424,24 @@ class InvestmentWatchlistPriceSensor(CoordinatorEntity[InvestmentAgentCoordinato
             "sparkline_30d_start": s.get("sparkline_30d_start"),
             "sparkline_30d_end": s.get("sparkline_30d_end"),
         }
+
+
+class InvestmentAIStatusSensor(CoordinatorEntity[InvestmentAgentCoordinator], SensorEntity):
+    """Zeigt Status, Zeitplan, letztes Ergebnis und Quellenanzahl des Gemini-KI-Prüflaufs."""
+
+    _attr_icon = "mdi:robot-outline"
+
+    def __init__(self, coordinator: InvestmentAgentCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry_id}_ki_status"
+        self._attr_name = "Investment-Agent KI Status"
+        self.entity_id = "sensor.investment_agent_ki_status"
+
+    @property
+    def native_value(self) -> str:
+        return str((self.coordinator.ai_status or {}).get("state") or "Bereit")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return dict(self.coordinator.ai_status or {})
+
