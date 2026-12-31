@@ -1,0 +1,123 @@
+set_position:
+  name: Position kaufen / ändern / komplett verkaufen
+  description: >
+    Aktualisiert Stückzahl, Kurs-Symbol oder Status einer eigenen Depot-Position.
+    Bei menge: 0 wird die Position deaktiviert und verschwindet automatisch vom Dashboard.
+  fields:
+    name:
+      name: Name der Position
+      description: z. B. "Apple" oder "Allianz"
+      required: true
+      example: "Apple"
+      selector:
+        text:
+    menge:
+      name: Stückzahl (0 = komplett verkauft -> verschwindet)
+      required: true
+      example: 10
+      selector:
+        number:
+          min: 0
+          max: 10000000
+          step: any
+          mode: box
+    symbol:
+      name: Yahoo-Finance-Symbol
+      description: z. B. "AAPL", "ALV.DE", "BTC-EUR"
+      example: "AAPL"
+      selector:
+        text:
+    isin:
+      name: ISIN (oder Krypto-Ticker)
+      example: "US0378331005"
+      selector:
+        text:
+    plattform:
+      name: Plattform
+      default: "ING"
+      selector:
+        select:
+          options: ["ING", "BISON"]
+    anlageklasse:
+      name: Anlageklasse
+      default: "Aktie"
+      selector:
+        select:
+          options: ["Aktie", "ETF", "Krypto"]
+    einstand_eur:
+      name: Gesamteinstand in EUR (optional)
+      example: 500.0
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+    kategorie:
+      name: Einstufung
+      selector:
+        select:
+          options:
+            - "VERKAUFEN"
+            - "KAUFEN"
+            - "VERKAUF_PRUEFEN"
+            - "RISIKO_HALTEN"
+            - "RESTWERT_HALTEN"
+            - "HALTEN"
+    begruendung:
+      name: Kurzbegründung
+      selector:
+        text:
+
+set_watchlist_slot:
+  name: Watchlist-Slot (1–10) belegen oder leeren
+  description: >
+    Belegt einen der 10 rotierenden Watchlist-Slots für Echtzeit-Kursaufzeichnung.
+    Lasse Name und Symbol leer, um den Slot wieder freizugeben.
+  fields:
+    slot:
+      name: Slot-Nummer (1 bis 10)
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 10
+          step: 1
+          mode: slider
+    name:
+      name: Name des Kandidaten (leer = Slot freigeben)
+      example: "Microsoft"
+      selector:
+        text:
+    symbol:
+      name: Yahoo-Finance-Symbol
+      example: "MSFT"
+      selector:
+        text:
+    isin:
+      name: ISIN
+      example: "US5949181045"
+      selector:
+        text:
+    kategorie:
+      name: Einstufung
+      default: "BEOBACHTEN"
+      selector:
+        select:
+          options: ["KAUFEN", "KAUF_PRUEFEN", "BEOBACHTEN", "FREI"]
+    begruendung:
+      name: Kurzbegründung
+      selector:
+        text:
+    bedingung:
+      name: Einstiegsbedingung
+      selector:
+        text:
+
+refresh_now:
+  name: Kurse jetzt sofort aktualisieren
+  description: Startet einen sofortigen Kursabruf für alle aktiven Positionen und Watchlist-Slots.
+
+update_signals:
+  name: Kauf-/Verkaufsempfehlungen einspielen
+  description: Aktualisiert freigegebene Kauf-/Verkaufssignale, Schlussübersicht und Positions-Bewertungen.

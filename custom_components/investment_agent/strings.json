@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Investment-Agent V16.38 einrichten",
+        "description": "Speichert dein Depot, 10 rotierende Watchlist-Slots und Kauf-/Verkaufsempfehlungen direkt lokal in Home Assistant (/config/investment_agent/) – ohne Google Drive.",
+        "data": {
+          "scan_interval": "Kurs-Abrufintervall (Minuten)",
+          "webhook_id": "Geheime Webhook-ID (für Nabu Casa / externen Push)",
+          "webhook_local_only": "Webhook nur lokal im Heimnetz erlauben (für Nabu Casa deaktiviert lassen)"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Investment-Agent V16.38 ist bereits eingerichtet."
+    }
+  }
+}

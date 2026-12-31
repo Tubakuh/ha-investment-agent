@@ -1,0 +1,13 @@
+{
+  "domain": "investment_agent",
+  "name": "Investment-Agent V16.38",
+  "codeowners": ["@Tubakuh"],
+  "config_flow": true,
+  "dependencies": ["http", "webhook"],
+  "documentation": "https://github.com/Tubakuh/ha-investment-agent",
+  "issue_tracker": "https://github.com/Tubakuh/ha-investment-agent/issues",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "1.0.0"
+}

@@ -1,0 +1,189 @@
+"""Einstiegspunkt der Home-Assistant-Integration Investment-Agent V16.38."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web
+import voluptuous as vol
+
+from homeassistant.components import webhook
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import config_validation as cv
+
+from .api import InvestmentAgentAISnapshotView, InvestmentAgentImportView
+from .const import (
+    CONF_SCAN_INTERVAL,
+    CONF_WEBHOOK_ID,
+    CONF_WEBHOOK_LOCAL_ONLY,
+    DEFAULT_SCAN_INTERVAL_MINUTES,
+    DOMAIN,
+    FRONTEND_CARD_URL,
+    MAX_WATCHLIST_SLOTS,
+    PLATFORMS,
+)
+from .coordinator import InvestmentAgentCoordinator
+from .storage import LocalInvestmentStorage
+
+_LOGGER = logging.getLogger(__name__)
+
+SERVICE_SET_POSITION = "set_position"
+SERVICE_SET_WATCHLIST_SLOT = "set_watchlist_slot"
+SERVICE_REFRESH_NOW = "refresh_now"
+SERVICE_UPDATE_SIGNALS = "update_signals"
+
+SET_POSITION_SCHEMA = vol.Schema(
+    {
+        vol.Required("name"): cv.string,
+        vol.Required("menge"): vol.Coerce(float),
+        vol.Optional("symbol"): cv.string,
+        vol.Optional("isin"): cv.string,
+        vol.Optional("plattform", default="ING"): vol.In(["ING", "BISON"]),
+        vol.Optional("anlageklasse", default="Aktie"): vol.In(["Aktie", "ETF", "Krypto"]),
+        vol.Optional("einstand_eur"): vol.Coerce(float),
+        vol.Optional("kategorie"): vol.In(
+            ["VERKAUFEN", "KAUFEN", "VERKAUF_PRUEFEN", "RISIKO_HALTEN", "RESTWERT_HALTEN", "HALTEN"]
+        ),
+        vol.Optional("aktion_label"): cv.string,
+        vol.Optional("restwertregel"): cv.boolean,
+        vol.Optional("begruendung"): cv.string,
+    }
+)
+
+SET_WATCHLIST_SCHEMA = vol.Schema(
+    {
+        vol.Required("slot"): vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_WATCHLIST_SLOTS)),
+        vol.Optional("name", default=""): cv.string,
+        vol.Optional("symbol", default=""): cv.string,
+        vol.Optional("isin", default="ISIN nicht bestätigt"): cv.string,
+        vol.Optional("kategorie", default="BEOBACHTEN"): vol.In(
+            ["KAUFEN", "KAUF_PRUEFEN", "BEOBACHTEN", "FREI"]
+        ),
+        vol.Optional("begruendung", default=""): cv.string,
+        vol.Optional("bedingung", default=""): cv.string,
+    }
+)
+
+UPDATE_SIGNALS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("run_id"): cv.string,
+        vol.Optional("notify_required", default=False): cv.boolean,
+        vol.Optional("verkaufen"): list,
+        vol.Optional("kaufen"): list,
+        vol.Optional("schlussuebersicht"): dict,
+        vol.Optional("position_updates"): dict,
+    },
+    extra=vol.ALLOW_EXTRA,
+)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Initialisiert lokalen Speicher, Live-Coordinator, Nabu-Casa-Webhook, Dienste & Karte."""
+    hass.data.setdefault(DOMAIN, {})
+
+    seed_dir = Path(__file__).parent / "seed_data"
+    storage = LocalInvestmentStorage(Path(hass.config.config_dir), seed_dir)
+    await hass.async_add_executor_job(storage.ensure_initialized)
+
+    scan_interval = int(entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES))
+    coordinator = InvestmentAgentCoordinator(hass, storage, scan_interval)
+    await coordinator.async_config_entry_first_refresh()
+    hass.data[DOMAIN][entry.entry_id] = coordinator
+
+    # Statische Lovelace-Card registrieren (Zero-HACS)
+    card_path = Path(__file__).parent / "www" / "investment-agent-card.js"
+    if card_path.exists():
+        try:
+            await hass.http.async_register_static_paths(
+                [StaticPathConfig(FRONTEND_CARD_URL, str(card_path), cache_headers=False)]
+            )
+        except RuntimeError:
+            # Bereits registriert (z. B. nach Reload)
+            pass
+
+    # Authentifizierte KI-Endpunkte (/api/investment_agent/ai_snapshot & /import) registrieren
+    hass.http.register_view(InvestmentAgentAISnapshotView(coordinator))
+    hass.http.register_view(InvestmentAgentImportView(coordinator))
+
+    # Nabu-Casa-fähigen Webhook registrieren
+    webhook_id: str | None = entry.data.get(CONF_WEBHOOK_ID)
+    local_only: bool = bool(entry.data.get(CONF_WEBHOOK_LOCAL_ONLY, False))
+
+    async def _handle_webhook(
+        _hass: HomeAssistant, _webhook_id: str, request: web.Request
+    ) -> web.Response:
+        try:
+            payload: dict[str, Any] = await request.json()
+        except ValueError:
+            return web.json_response({"error": "Ungültiges JSON"}, status=400)
+
+        await hass.async_add_executor_job(storage.update_signals, payload)
+        await coordinator.async_request_refresh()
+        return web.json_response(
+            {"status": "ok", "run_id": payload.get("run_id", "WEBHOOK")}
+        )
+
+    if webhook_id:
+        webhook.async_register(
+            hass,
+            DOMAIN,
+            "Investment-Agent V16.38 Signale",
+            webhook_id,
+            _handle_webhook,
+            local_only=local_only,
+        )
+        _LOGGER.info(
+            "Investment-Agent Webhook registriert (local_only=%s). URL-Pfad: /api/webhook/%s",
+            local_only,
+            webhook_id,
+        )
+
+    # Home-Assistant-Dienste registrieren
+    async def _svc_set_position(call: ServiceCall) -> None:
+        await hass.async_add_executor_job(
+            lambda: storage.upsert_position(**dict(call.data))
+        )
+        await coordinator.async_request_refresh()
+
+    async def _svc_set_watchlist_slot(call: ServiceCall) -> None:
+        await hass.async_add_executor_job(
+            lambda: storage.set_watchlist_slot(**dict(call.data))
+        )
+        await coordinator.async_request_refresh()
+
+    async def _svc_refresh_now(_call: ServiceCall) -> None:
+        await coordinator.async_request_refresh()
+
+    async def _svc_update_signals(call: ServiceCall) -> None:
+        await hass.async_add_executor_job(storage.update_signals, dict(call.data))
+        await coordinator.async_request_refresh()
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_POSITION, _svc_set_position, schema=SET_POSITION_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_WATCHLIST_SLOT, _svc_set_watchlist_slot, schema=SET_WATCHLIST_SCHEMA
+    )
+    hass.services.async_register(DOMAIN, SERVICE_REFRESH_NOW, _svc_refresh_now)
+    hass.services.async_register(
+        DOMAIN, SERVICE_UPDATE_SIGNALS, _svc_update_signals, schema=UPDATE_SIGNALS_SCHEMA
+    )
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Entlädt Plattformen, Dienste und Webhook sauber."""
+    webhook_id: str | None = entry.data.get(CONF_WEBHOOK_ID)
+    if webhook_id:
+        webhook.async_unregister(hass, webhook_id)
+
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok:
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+    return unload_ok
