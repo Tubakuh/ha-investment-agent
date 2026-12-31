@@ -313,8 +313,7 @@ class GeminiInvestmentReviewer:
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT_V1638}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 8192,
+                "maxOutputTokens": 16384,
             },
         }
         if use_google_search:

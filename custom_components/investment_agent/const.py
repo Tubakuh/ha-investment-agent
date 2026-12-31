@@ -26,11 +26,14 @@ MIN_SCAN_INTERVAL_MINUTES = 5
 MAX_SCAN_INTERVAL_MINUTES = 120
 MAX_WATCHLIST_SLOTS = 10
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 GEMINI_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-helium",
+    "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash-lite",
 ]
 
 AI_SCHEDULE_MANUAL = "manual"

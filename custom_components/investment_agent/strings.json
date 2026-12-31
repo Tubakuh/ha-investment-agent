@@ -27,7 +27,7 @@
         "data": {
           "scan_interval": "Kurs-Abrufintervall (Minuten)",
           "gemini_api_key": "Gemini API-Key (Google AI Studio)",
-          "gemini_model": "Gemini-Modell (empfohlen: gemini-2.5-flash)",
+          "gemini_model": "Gemini-Modell (empfohlen: gemini-3.8-flash oder gemini-4-carbon)",
           "ai_schedule": "Automatischer KI-Prüftakt",
           "ai_google_search": "Google-Suche (Live-News & Risiken) für Gemini aktivieren"
         }
