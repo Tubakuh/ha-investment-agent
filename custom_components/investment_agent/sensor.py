@@ -97,6 +97,7 @@ class InvestmentHandlungsbedarfSensor(CoordinatorEntity[InvestmentAgentCoordinat
             "live_hits": d.get("live_hits", 0),
             "active_position_count": d.get("active_position_count", 0),
             "active_watchlist_count": d.get("active_watchlist_count", 0),
+            "open_markets_count": d.get("open_markets_count", 0),
             "verkaufen": hb.get("verkaufen", []),
             "kaufen": hb.get("kaufen", []),
             "verkauf_pruefen": hb.get("verkauf_pruefen", []),
@@ -159,7 +160,7 @@ class InvestmentPruefenCountSensor(CoordinatorEntity[InvestmentAgentCoordinator]
 
 
 class InvestmentDepotTotalSensor(CoordinatorEntity[InvestmentAgentCoordinator], SensorEntity):
-    """Echtzeit-Verlaufssensor für Gesamtdepot, ING oder BISON in EUR."""
+    """Echtzeit-Verlaufssensor für Gesamtdepot, ING oder BISON in EUR inkl. Gesamtbilanz."""
 
     _attr_device_class = SensorDeviceClass.MONETARY
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -187,12 +188,45 @@ class InvestmentDepotTotalSensor(CoordinatorEntity[InvestmentAgentCoordinator], 
     def extra_state_attributes(self) -> dict[str, Any]:
         d = self.coordinator.data or {}
         depot = d.get("depot") or {}
-        return {
+        attrs: dict[str, Any] = {
             "active_positions": d.get("active_position_count", 0),
             "halten_anzahl": depot.get("halten_anzahl", 0),
             "live_hits": d.get("live_hits", 0),
+            "open_markets_count": d.get("open_markets_count", 0),
             "updated_at": d.get("updated_at"),
         }
+        if self._depot_key == "gesamt_eur":
+            attrs.update(
+                {
+                    "einstand_eur": depot.get("einstand_gesamt_eur"),
+                    "einstand_bekannt_anzahl": depot.get("einstand_bekannt_anzahl", 0),
+                    "offen_gv_eur": depot.get("offen_gv_eur"),
+                    "offen_rendite_prozent": depot.get("offen_rendite_prozent"),
+                    "realisiert_gv_eur": depot.get("realisiert_gv_eur", 0.0),
+                    "realisierte_trades_anzahl": depot.get("realisierte_trades_anzahl", 0),
+                    "realisierte_trades": depot.get("realisierte_trades", []),
+                    "gesamt_bilanz_eur": depot.get("gesamt_bilanz_eur"),
+                }
+            )
+        elif self._depot_key == "ing_eur":
+            attrs.update(
+                {
+                    "einstand_eur": depot.get("ing_einstand_eur"),
+                    "offen_gv_eur": depot.get("ing_offen_gv_eur"),
+                    "offen_rendite_prozent": depot.get("ing_offen_rendite_prozent"),
+                    "realisiert_gv_eur": depot.get("ing_realisiert_gv_eur", 0.0),
+                }
+            )
+        elif self._depot_key == "bison_eur":
+            attrs.update(
+                {
+                    "einstand_eur": depot.get("bison_einstand_eur"),
+                    "offen_gv_eur": depot.get("bison_offen_gv_eur"),
+                    "offen_rendite_prozent": depot.get("bison_offen_rendite_prozent"),
+                    "realisiert_gv_eur": depot.get("bison_realisiert_gv_eur", 0.0),
+                }
+            )
+        return attrs
 
 
 class InvestmentWatchlistOverviewSensor(CoordinatorEntity[InvestmentAgentCoordinator], SensorEntity):
@@ -299,6 +333,12 @@ class InvestmentPositionValueSensor(CoordinatorEntity[InvestmentAgentCoordinator
             "gewinn_verlust_eur": pos["gewinn_verlust_eur"],
             "rendite_prozent": pos["rendite_prozent"],
             "tagesaenderung_prozent": pos["tagesaenderung_prozent"],
+            "monatsaenderung_prozent": pos.get("monatsaenderung_prozent"),
+            "verkauf_gebuehr_eur": pos.get("verkauf_gebuehr_eur"),
+            "netto_verkauf_eur": pos.get("netto_verkauf_eur"),
+            "exchange": pos.get("exchange"),
+            "boerse_offen": pos.get("boerse_offen"),
+            "markt_status": pos.get("markt_status"),
             "depot_anteil_prozent": pos["depot_anteil_prozent"],
             "kategorie": pos["kategorie"],
             "prioritaet": pos["prioritaet"],
@@ -360,6 +400,9 @@ class InvestmentPositionPriceSensor(CoordinatorEntity[InvestmentAgentCoordinator
             "kurs_original": pos["kurs_original"],
             "waehrung": pos["waehrung"],
             "tagesaenderung_prozent": pos["tagesaenderung_prozent"],
+            "monatsaenderung_prozent": pos.get("monatsaenderung_prozent"),
+            "exchange": pos.get("exchange"),
+            "markt_status": pos.get("markt_status"),
             "quelle": pos["quelle"],
             "kurszeit": pos["kurszeit"],
         }
@@ -415,6 +458,10 @@ class InvestmentWatchlistPriceSensor(CoordinatorEntity[InvestmentAgentCoordinato
             "kurs_original": s["kurs_original"],
             "waehrung": s["waehrung"],
             "tagesaenderung_prozent": s["tagesaenderung_prozent"],
+            "monatsaenderung_prozent": s.get("monatsaenderung_prozent"),
+            "exchange": s.get("exchange"),
+            "boerse_offen": s.get("boerse_offen"),
+            "markt_status": s.get("markt_status"),
             "begruendung": s["begruendung"],
             "bedingung": s["bedingung"],
             "quelle": s["quelle"],

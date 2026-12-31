@@ -139,3 +139,75 @@ run_ai_review:
             - label: "Schlanker Frühwarnlauf (V16.37)"
               value: "slim"
 
+record_realized_trade:
+  name: Realisierten Verkauf (Gewinn/Verlust) verbuchen
+  description: >
+    Erfasst den realisierten Gewinn oder Verlust einer verkauften Aktie/Krypto,
+    damit dieser dauerhaft in die Gesamtbilanz im Dashboard einfließt.
+  fields:
+    name:
+      name: Name der verkauften Position
+      required: true
+      example: "Beispiel AG"
+      selector:
+        text:
+    plattform:
+      name: Plattform
+      default: "ING"
+      selector:
+        select:
+          options: ["ING", "BISON"]
+    anlageklasse:
+      name: Anlageklasse
+      default: "Aktie"
+      selector:
+        select:
+          options: ["Aktie", "ETF", "Krypto"]
+    menge:
+      name: Verkaufte Stückzahl (optional)
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+    verkauf_datum:
+      name: Verkaufsdatum (JJJJ-MM-TT, optional)
+      example: "2026-12-30"
+      selector:
+        text:
+    einstand_eur:
+      name: Einstand in EUR (optional)
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+    erloes_eur:
+      name: Verkaufserlös in EUR (optional)
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+    gebuehren_eur:
+      name: Gebühren in EUR (optional)
+      default: 0
+      selector:
+        number:
+          min: 0
+          step: any
+          mode: box
+    gewinn_verlust_eur:
+      name: Realisierter Gewinn/Verlust in EUR (direkt, z. B. +125.50 oder -320.00)
+      selector:
+        number:
+          min: -1000000
+          max: 1000000
+          step: any
+          mode: box
+    notiz:
+      name: Notiz (optional)
+      selector:
+        text:
+
+

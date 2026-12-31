@@ -38,15 +38,17 @@ VALID_WL_CATEGORIES = {"KAUFEN", "KAUF_PRUEFEN", "BEOBACHTEN"}
 SYSTEM_PROMPT_V1638 = """Du bist der Investment-Agent V16.38 (Sprache: Deutsch, sachlich, präzise).
 Verbindliche Fachregeln:
 1. EINZELVERKAUFSPRÜFUNG VOR NEUKÄUFEN: Prüfe zuerst alle Bestände auf strukturelle Risiken (Insolvenz, Verwässerung, Bilanz-/Finanzierungsprobleme, Klumpenrisiko > 10 %, Technikverdrängung) vs. bloße vorübergehende Schwäche.
-2. RESTWERTREGEL: Keine pauschale Verkaufsempfehlung allein wegen historischer Verluste. Bei sehr kleinem Restwert, begrenztem absolutem Portfoliorisiko und unverhältnismäßigen Verkaufsgebühren ist bewusstes spekulatives Halten (RESTWERT_HALTEN) zulässig, aber KEIN blindes Nachkaufen.
-3. KÖNIGSANALYSE-QUALITÄT (nur Aktien, 0–100, ab 70 Qualitätsaktie): Bewerte Geschäftsmodell, Nachfrage, Burggraben, Branche, Führung, Margen, Wachstum, Reinvestition, Cashflow und Eigenkapital; bei fehlenden Daten kein erfundener Score (null setzen). Für ETFs und Krypto keinen Aktien-Score erzwingen (null).
-4. STRENGE ORDER-DISZIPLIN: Keine automatischen Orders, keine Kaufkraftprüfung, keine erfundenen Kurse/ISINs. Setze Einträge in `verkaufen` oder `kaufen` NUR wenn die Indizien und Risikogates außergewöhnlich klar belegt sind; im Zweifel IMMER `VERKAUF_PRUEFEN` oder `KAUF_PRUEFEN`.
-5. WICHTIGKEIT IN PROZENT (1–100): Vergib für jede relevante Position und jeden Watchlist-Kandidaten eine nachvollziehbare `wichtigkeit_prozent`:
+2. AUSGEWOGENHEIT (CHANCEN & RISIKEN): Bewerte positive Unternehmensmeldungen (z. B. angehobene Umsatz-/Gewinnprognosen, Meilensteinzahlungen, starke Quartalszahlen, Partnerschaften) GENAUSO sorgfältig wie Risiken – niemals einseitig negativ urteilen.
+3. SAUBERE KENNZAHLENTRENNUNG: Verwechsle niemals `heute_pct` (1 Handelstag vs. Vortagesschluss), `monat_pct` (30 Tage) und `seit_kauf_pct` / `seit_kauf_eur` (Gewinn/Verlust seit Einstand). Beachte auch `markt_status` (Börse offen vs. Schlusskurs).
+4. RESTWERTREGEL & ECHTE GEBÜHREN: Keine pauschale Verkaufsempfehlung allein wegen historischer Verluste. Nutze zwingend die mitgelieferten echten Werte `verkauf_gebuehr_eur` und `netto_verkauf_eur` (ING Direkthandel: 4,90 € + 0,25 %, max. 69,90 €; BISON: kein Fixpreis, nur Spread ~1,25 % BTC/ETH bzw. ~1,75 % Altcoins). Behaupte NIEMALS, Gebühren würden den Erlös übersteigen, wenn `netto_verkauf_eur > 0` ist. Bei kleinem Restwert und geringem Portfoliorisiko bleibt spekulatives Halten (`RESTWERT_HALTEN`) zulässig, aber KEIN blindes Nachkaufen.
+5. KÖNIGSANALYSE-QUALITÄT (nur Aktien, 0–100, ab 70 Qualitätsaktie): Bewerte Geschäftsmodell, Nachfrage, Burggraben, Branche, Führung, Margen, Wachstum, Reinvestition, Cashflow und Eigenkapital; bei fehlenden Daten kein erfundener Score (null setzen). Für ETFs und Krypto keinen Aktien-Score erzwingen (null).
+6. STRENGE ORDER-DISZIPLIN: Keine automatischen Orders, keine Kaufkraftprüfung, keine erfundenen Kurse/ISINs. Setze Einträge in `verkaufen` oder `kaufen` NUR wenn die Indizien und Risikogates außergewöhnlich klar belegt sind; im Zweifel IMMER `VERKAUF_PRUEFEN` oder `KAUF_PRUEFEN`.
+7. PRIORITÄT IN PROZENT (`wichtigkeit_prozent`, 1–100 = Handlungs-Priorität, NICHT Gewinnwahrscheinlichkeit):
    - 90–100: akute, dringende Verkaufs-/Kaufempfehlung
-   - 70–89: hohe Prüf-Priorität (z. B. Klumpenrisiko > 10 %, Finanzierung/Verwässerung, starkes Rebound-Setup)
+   - 70–89: hohe Prüf-Priorität (z. B. Klumpenrisiko > 10 %, akute Finanzierung/Verwässerung, klares Rebound-Setup)
    - 45–69: mittlere Prüf-Priorität / Restwert-Check / Risikobeobachtung
    - 10–44: ruhiges Halten / Beobachtung
-6. RUHE-REGEL: `notify_required` NUR auf `true` setzen, wenn eine materiell NEUE kritische Warnung oder eine freigegebene Order vorliegt – bei ruhiger Lage `false`.
+8. RUHE-REGEL: `notify_required` NUR auf `true` setzen, wenn eine materiell NEUE kritische Warnung oder eine freigegebene Order vorliegt – bei ruhiger Lage `false`.
 
 ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen in ```json ... ```), ohne sonstigen Fließtext davor oder danach. Schema:
 {
@@ -249,11 +251,18 @@ class GeminiInvestmentReviewer:
                 "name": p["name"],
                 "symbol": p["symbol"],
                 "isin": p["isin"],
+                "plattform": p.get("plattform", "ING"),
                 "klasse": p["anlageklasse"],
                 "wert_eur": p["wert_eur"],
                 "anteil_pct": p["depot_anteil_prozent"],
                 "kurs_eur": p["kurs_eur"],
                 "heute_pct": p["tagesaenderung_prozent"],
+                "monat_pct": p.get("monatsaenderung_prozent"),
+                "seit_kauf_eur": p.get("gewinn_verlust_eur"),
+                "seit_kauf_pct": p.get("rendite_prozent"),
+                "verkauf_gebuehr_eur": p.get("verkauf_gebuehr_eur"),
+                "netto_verkauf_eur": p.get("netto_verkauf_eur"),
+                "markt_status": p.get("markt_status"),
                 "rsi14": tech["rsi14"],
                 "ema20": tech["ema20"],
                 "status": p["kategorie"],
@@ -273,6 +282,8 @@ class GeminiInvestmentReviewer:
                 "isin": w["isin"],
                 "kurs_eur": w["kurs_eur"],
                 "heute_pct": w["tagesaenderung_prozent"],
+                "monat_pct": w.get("monatsaenderung_prozent"),
+                "markt_status": w.get("markt_status"),
                 "rsi14": tech["rsi14"],
                 "ema20": tech["ema20"],
                 "status": w["kategorie"],
@@ -282,16 +293,15 @@ class GeminiInvestmentReviewer:
             wl_lines.append(w_item)
 
         mode_hint = (
-            "MODUS: AUSFÜHRLICHER PRÜFLAUF V16.38. Nutze die mitgelieferten Live-Kurse, "
-            "RSI14/EMA20 und aktuellen News-Schlagzeilen. Gib in `position_updates` mindestens alle "
-            "Verkauf-prüfen-, Risiko-/Restwert- sowie auffälligen Titel (max. 16 wichtigste Einträge, "
-            "unauffällige Haltepositionen kompakt belassen) mit aktueller `wichtigkeit_prozent` (1–100) "
-            "und Königsanalyse-Score (nur Aktien) zurück, sowie alle aktiven Watchlist-Slots in `watchlist_updates`."
+            "MODUS: AUSFÜHRLICHER PRÜFLAUF V16.38. Nutze die mitgelieferten Kurse (1T, 1M, Seit Kauf getrennt), "
+            "echte Netto-Verkaufserlöse, RSI14/EMA20 und aktuellen News-Schlagzeilen (Chancen UND Risiken ausgewogen!). "
+            "Gib in `position_updates` mindestens alle Verkauf-prüfen-, Risiko-/Restwert- sowie auffälligen Titel "
+            "(max. 16 wichtigste Einträge, unauffällige Haltepositionen kompakt belassen) mit aktueller "
+            "`wichtigkeit_prozent` (1–100 = Priorität) und Königsanalyse-Score (nur Aktien) zurück, sowie alle aktiven Watchlist-Slots in `watchlist_updates`."
             if mode == "full"
-            else "MODUS: SCHLANKER FRÜHWARNLAUF V16.37. Prüfe Live-Kurse, Tagesbewegungen und die "
-            "mitgelieferten aktuellen News auf neue Risiken, Finanzierungs-/Insolvenzwarnungen oder "
-            "starke Rebound-Signale. Aktualisiere in `position_updates` / `watchlist_updates` vor allem "
-            "priorisierte oder neu geänderte Titel."
+            else "MODUS: SCHLANKER FRÜHWARNLAUF V16.37. Prüfe 1T-/1M-Veränderungen, Seit-Kauf-Bilanz, echte Netto-Erlöse und "
+            "die aktuellen News ausgewogen auf neue Chancen (z. B. Prognoseanhebung, Meilensteine) wie Risiken. "
+            "Aktualisiere in `position_updates` / `watchlist_updates` vor allem priorisierte oder neu geänderte Titel."
         )
 
         snapshot = {
@@ -300,7 +310,7 @@ class GeminiInvestmentReviewer:
             "positionen": pos_lines,
             "watchlist_slots": wl_lines,
         }
-        return f"{mode_hint}\n\nAKTUELLE LIVE-DATEN & NEWS AUS HOME ASSISTANT:\n{json.dumps(snapshot, ensure_ascii=False)}"
+        return f"{mode_hint}\n\nAKTUELLE MARKTDATEN & NEWS AUS HOME ASSISTANT:\n{json.dumps(snapshot, ensure_ascii=False)}"
 
     async def run_review(
         self,
@@ -312,7 +322,7 @@ class GeminiInvestmentReviewer:
         mode: str = "slim",
         news_map: dict[str, list[dict[str, str]]] | None = None,
     ) -> tuple[dict[str, Any], int]:
-        """Ruft die Gemini REST-API auf und liefert (sanitized_payload, grounding_sources_count)."""
+        """Ruft die Gemini REST-API auf (inkl. Auto-Retry bei kurzzeitigen 503-Spitzen)."""
         if not api_key or not api_key.strip():
             raise ValueError("Kein Gemini API-Key konfiguriert")
 
@@ -344,17 +354,34 @@ class GeminiInvestmentReviewer:
             "x-goog-api-key": api_key.strip(),
         }
 
-        async with self._session.post(
-            url,
-            json=body,
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=180),
-        ) as resp:
-            raw_text = await resp.text()
-            if resp.status != 200:
-                short_err = raw_text[:300].replace("\n", " ")
+        data: dict[str, Any] | None = None
+        last_status = 0
+        last_raw = ""
+        for attempt in range(2):
+            async with self._session.post(
+                url,
+                json=body,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=180),
+            ) as resp:
+                last_status = resp.status
+                last_raw = await resp.text()
+                if resp.status == 200:
+                    data = json.loads(last_raw)
+                    break
+                if resp.status in (500, 502, 503, 504) and attempt == 0:
+                    _LOGGER.warning(
+                        "Gemini HTTP %s (vorübergehende Überlastung) – automatischer 2. Versuch in 4s …",
+                        resp.status,
+                    )
+                    await asyncio.sleep(4)
+                    continue
+                short_err = last_raw[:300].replace("\n", " ")
                 raise RuntimeError(f"Gemini HTTP {resp.status}: {short_err}")
-            data = json.loads(raw_text)
+
+        if data is None:
+            short_err = last_raw[:300].replace("\n", " ")
+            raise RuntimeError(f"Gemini HTTP {last_status}: {short_err}")
 
         candidates = data.get("candidates") or []
         if not candidates:

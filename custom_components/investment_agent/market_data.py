@@ -183,14 +183,21 @@ class MarketDataFetcher:
                 )
                 cg_pts = await self.fetch_coingecko_chart(symbol, 30)
                 spark = [round(p["v"], 4) for p in self._downsample(cg_pts, 30)]
+                month_pct = None
+                if cg_pts and cg_pts[0]["v"] > 0:
+                    month_pct = round(((float(eur_price) - cg_pts[0]["v"]) / cg_pts[0]["v"]) * 100.0, 2)
                 out[symbol] = {
                     "symbol": symbol,
                     "kurs_eur": round(float(eur_price), 6),
                     "kurs_original": round(float(eur_price), 6),
                     "waehrung": "EUR",
                     "tagesaenderung_prozent": round(float(entry.get("eur_24h_change") or 0.0), 2),
+                    "monatsaenderung_prozent": month_pct,
                     "kurszeit": iso_ts,
                     "quelle": "CoinGecko",
+                    "exchange": "CoinGecko",
+                    "boerse_offen": True,
+                    "markt_status": "24/7",
                     "sparkline_30d": spark,
                     "sparkline_30d_start": cg_pts[0]["t"] if cg_pts else None,
                     "sparkline_30d_end": cg_pts[-1]["t"] if cg_pts else None,
@@ -305,27 +312,75 @@ class MarketDataFetcher:
                 return
 
             currency = str(meta.get("currency") or "EUR")
-            prev_close = meta.get("chartPreviousClose") or meta.get("previousClose")
-            change_pct = None
-            if isinstance(prev_close, (int, float)) and prev_close > 0:
-                change_pct = round(((float(price) - float(prev_close)) / float(prev_close)) * 100.0, 2)
-
             eur_price, norm_cur = self._convert_to_eur(float(price), currency, fx_rates)
 
             timestamps = res.get("timestamp") or []
             closes_raw = (
                 ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
             )
+            valid_pairs: list[tuple[int, float]] = []
             sparkline: list[float] = []
             valid_ts: list[int] = []
             for ts, c in zip(timestamps, closes_raw):
                 if isinstance(c, (int, float)) and c > 0:
+                    if isinstance(ts, (int, float)):
+                        valid_pairs.append((int(ts), float(c)))
+                        valid_ts.append(int(ts))
                     c_eur, _ = self._convert_to_eur(float(c), currency, fx_rates)
                     sparkline.append(round(c_eur, 4))
-                    if isinstance(ts, (int, float)):
-                        valid_ts.append(int(ts))
 
             mkt_time = meta.get("regularMarketTime")
+
+            # 1. Echte 1-Tages-Veränderung vs. Vortagesschluss (NICHT chartPreviousClose bei range=1mo!)
+            prev_day_close: float | None = None
+            if len(valid_pairs) >= 2:
+                last_bar_ts, last_bar_c = valid_pairs[-1]
+                # Wenn letzter Tagesbalken älter als 12 Std. vor regularMarketTime ist, ist er der Vortagesschluss;
+                # sonst gehört er bereits zur aktuellen/letzten Handelssitzung -> vorletzter Balken ist Vortagesschluss.
+                if isinstance(mkt_time, (int, float)) and (int(mkt_time) - last_bar_ts) > 43200:
+                    prev_day_close = last_bar_c
+                else:
+                    prev_day_close = valid_pairs[-2][1]
+            elif isinstance(meta.get("regularMarketPreviousClose"), (int, float)):
+                prev_day_close = float(meta["regularMarketPreviousClose"])
+            elif isinstance(meta.get("previousClose"), (int, float)):
+                prev_day_close = float(meta["previousClose"])
+
+            change_pct = None
+            if isinstance(prev_day_close, (int, float)) and prev_day_close > 0:
+                change_pct = round(((float(price) - prev_day_close) / prev_day_close) * 100.0, 2)
+
+            # 2. Echte 1-Monats-Veränderung sauber getrennt
+            month_base = meta.get("chartPreviousClose") or (valid_pairs[0][1] if valid_pairs else None)
+            month_pct = None
+            if isinstance(month_base, (int, float)) and month_base > 0:
+                month_pct = round(((float(price) - float(month_base)) / float(month_base)) * 100.0, 2)
+
+            # 3. Ehrlicher Börsenstatus (offen / Vorbörse / Nachbörse / Schlusskurs / 24/7)
+            inst_type = str(meta.get("instrumentType") or "").upper()
+            exchange_name = str(meta.get("fullExchangeName") or meta.get("exchangeName") or "")
+            now_epoch = int(time.time())
+            if inst_type == "CRYPTOCURRENCY" or exchange_name.upper() == "CCC":
+                boerse_offen = True
+                markt_status = "24/7"
+            else:
+                tp = meta.get("currentTradingPeriod") or {}
+                reg = tp.get("regular") or {}
+                pre = tp.get("pre") or {}
+                post = tp.get("post") or {}
+                if reg.get("start") and reg.get("end") and int(reg["start"]) <= now_epoch <= int(reg["end"]):
+                    boerse_offen = True
+                    markt_status = "Börse offen"
+                elif pre.get("start") and pre.get("end") and int(pre["start"]) <= now_epoch <= int(pre["end"]):
+                    boerse_offen = False
+                    markt_status = "Vorbörse"
+                elif post.get("start") and post.get("end") and int(post["start"]) <= now_epoch <= int(post["end"]):
+                    boerse_offen = False
+                    markt_status = "Nachbörse"
+                else:
+                    boerse_offen = False
+                    markt_status = "Schlusskurs"
+
             if not sparkline or abs(sparkline[-1] - eur_price) > 1e-6:
                 sparkline.append(round(eur_price, 4))
                 if isinstance(mkt_time, (int, float)):
@@ -346,8 +401,12 @@ class MarketDataFetcher:
                 "kurs_original": round(float(price), 6),
                 "waehrung": norm_cur,
                 "tagesaenderung_prozent": change_pct,
+                "monatsaenderung_prozent": month_pct,
                 "kurszeit": iso_ts,
-                "boerse": meta.get("fullExchangeName") or meta.get("exchangeName"),
+                "exchange": exchange_name,
+                "boerse": exchange_name,
+                "boerse_offen": boerse_offen,
+                "markt_status": markt_status,
                 "quelle": "Yahoo Finance",
                 "sparkline_30d": sparkline,
                 "sparkline_30d_start": valid_ts[0] if valid_ts else None,

@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.4.0";
+const CARD_VERSION = "v1.5.0";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -248,6 +248,19 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     );
   }
 
+  _fmtSignedEur(val, digits = 2) {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+    const n = Number(val);
+    return (
+      (n > 0 ? "+" : "") +
+      n.toLocaleString("de-DE", {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      }) +
+      " €"
+    );
+  }
+
   _fmtPct(val) {
     if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
     const n = Number(val);
@@ -317,8 +330,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     }
     // Fallback auf 30T-Sparkline aus Sensor-Attributen
     const vals = Array.isArray(item.sparkline_30d) ? item.sparkline_30d.map(Number) : [];
-    let changePct = null;
-    if (vals.length >= 2 && vals[0] > 0) {
+    let changePct = item.monatsaenderung_prozent ?? null;
+    if (changePct === null && vals.length >= 2 && vals[0] > 0) {
       changePct = ((vals[vals.length - 1] - vals[0]) / vals[0]) * 100;
     }
     return {
@@ -330,7 +343,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     };
   }
 
-  _buildAreaChartSvg(seriesObj, uid, compact = false) {
+  _buildAreaChartSvg(seriesObj, uid, compact = false, overrideColor = null) {
     const nums = (seriesObj.values || []).filter((n) => !Number.isNaN(n) && n > 0);
     const tfLabel = TF_LABELS[seriesObj.tf] || "1 Monat";
 
@@ -358,7 +371,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const first = nums[0];
     const last = nums[nums.length - 1];
     const up = last >= first;
-    const color = up ? "#22c55e" : "#ef4444";
+    const color = overrideColor || (up ? "#22c55e" : "#ef4444");
     const startY = pts[0][1].toFixed(1);
     const endX = pts[pts.length - 1][0].toFixed(1);
     const endY = pts[pts.length - 1][1].toFixed(1);
@@ -369,7 +382,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         <svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block">
           <defs>
             <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="${color}" stop-opacity="0.28"/>
+              <stop offset="0%" stop-color="${color}" stop-opacity="0.30"/>
               <stop offset="100%" stop-color="${color}" stop-opacity="0.0"/>
             </linearGradient>
           </defs>
@@ -389,13 +402,13 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     return `
       <div class="chart-top-meta">
         <span class="tf-pill">${tfLabel}</span>
-        <span class="${up ? "pos" : "neg"} strong">${pct !== null ? this._fmtPct(pct) : "—"}</span>
+        <span class="${(pct ?? (up ? 1 : -1)) >= 0 ? "pos" : "neg"} strong">${pct !== null ? this._fmtPct(pct) : "—"}</span>
       </div>
       <svg class="area-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-label="Verlauf ${tfLabel}">
         <defs>
           <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="${color}" stop-opacity="0.30"/>
-            <stop offset="100%" stop-color="${color}" stop-opacity="0.02"/>
+            <stop offset="0%" stop-color="${color}" stop-opacity="0.32"/>
+            <stop offset="100%" stop-color="${color}" stop-opacity="0.03"/>
           </linearGradient>
         </defs>
         <line x1="${padX}" y1="${startY}" x2="${w - padX}" y2="${startY}" stroke="currentColor" stroke-opacity="0.16" stroke-dasharray="3 3" stroke-width="1" />
@@ -588,11 +601,27 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
   _renderOverview() {
     const hb = this._hass?.states["sensor.investment_agent_handlungsbedarf"];
     const attrs = (hb && hb.attributes) || {};
-    const depotTotal = Number(this._hass?.states["sensor.investment_agent_depot_gesamt"]?.state || 0);
-    const depotIng = Number(this._hass?.states["sensor.investment_agent_depot_ing"]?.state || 0);
-    const depotBison = Number(this._hass?.states["sensor.investment_agent_depot_bison"]?.state || 0);
+    const gesamtSt = this._hass?.states["sensor.investment_agent_depot_gesamt"];
+    const ingSt = this._hass?.states["sensor.investment_agent_depot_ing"];
+    const bisonSt = this._hass?.states["sensor.investment_agent_depot_bison"];
+    const gesamtAttrs = (gesamtSt && gesamtSt.attributes) || {};
+    const ingAttrs = (ingSt && ingSt.attributes) || {};
+    const bisonAttrs = (bisonSt && bisonSt.attributes) || {};
+
+    const depotTotal = Number(gesamtSt?.state || 0);
+    const depotIng = Number(ingSt?.state || 0);
+    const depotBison = Number(bisonSt?.state || 0);
     const ingPct = depotTotal > 0 ? Math.round((depotIng / depotTotal) * 100) : 0;
     const bisonPct = depotTotal > 0 ? 100 - ingPct : 0;
+
+    const offenGv = gesamtAttrs.offen_gv_eur;
+    const offenPct = gesamtAttrs.offen_rendite_prozent;
+    const realisiertGv = Number(gesamtAttrs.realisiert_gv_eur || 0);
+    const realisierteCount = Number(gesamtAttrs.realisierte_trades_anzahl || 0);
+    const gesamtBilanz = gesamtAttrs.gesamt_bilanz_eur;
+
+    const ingGvPct = ingAttrs.offen_rendite_prozent;
+    const bisonGvPct = bisonAttrs.offen_rendite_prozent;
 
     const vk = attrs.verkaufen || [];
     const kf = attrs.kaufen || [];
@@ -601,6 +630,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const schluss = attrs.schlussuebersicht || {};
     const liveHits = attrs.live_hits || 0;
     const activeCount = attrs.active_position_count || 0;
+    const openMarkets = Number(attrs.open_markets_count ?? gesamtAttrs.open_markets_count ?? 0);
 
     const allRanked = this._buildRankedRecommendations(attrs);
     const visibleRanked = allRanked.filter((item) => {
@@ -616,7 +646,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
              <strong>Handlungsbedarf aktiv:</strong> ${vk.length} freigegebene Verkaufsorder · ${kf.length} freigegebene Kauforder – bitte Details unten prüfen (keine automatische Order).
            </div>`
         : `<div class="summary-banner">
-             <strong>Zusammenfassung:</strong> Aktuell <strong>0 freigegebene Sofort-Orders</strong> (weder sofort verkaufen noch sofort kaufen). Unten stehen alle <strong>${vp.length} Verkaufs- & ${kp.length} Kaufprüfungen</strong> sortiert nach <strong>Wichtigkeit (%)</strong>.
+             <strong>Zusammenfassung:</strong> Aktuell <strong>0 freigegebene Sofort-Orders</strong> (weder sofort verkaufen noch sofort kaufen). Unten stehen alle <strong>${vp.length} Verkaufs- & ${kp.length} Kaufprüfungen</strong> sortiert nach <strong>Handlungs-Priorität (%)</strong>.
            </div>`;
 
     const rankedHtml = visibleRanked.length
@@ -624,7 +654,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           .map(
             (r) => `
           <div class="rank-row ${r.accentCls}" data-entity="${r.entityId}">
-            <div class="rank-pct-box">
+            <div class="rank-pct-box" title="Handlungs-Priorität (keine Gewinnwahrscheinlichkeit)">
+              <div class="rank-prio-lbl">Priorität</div>
               <div class="rank-pct" style="color:${r.barColor}">${r.wichtigkeit} %</div>
               <div class="rank-bar-track">
                 <div class="rank-bar-fill" style="width:${r.wichtigkeit}%; background:${r.barColor}"></div>
@@ -697,18 +728,47 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
          </div>`;
 
     const chatBtnHtml = chatUrl
-      ? `<a class="chat-btn" href="${chatUrl.replace(/"/g, "&quot;")}" target="_blank" rel="noopener noreferrer" title="Chat öffnen zum Hochladen neuer Depot-Fotos / Videos">📸 Depot-Foto (Chat)</a>`
+      ? `<a class="chat-btn" href="${chatUrl.replace(/"/g, "&quot;")}" target="_blank" rel="noopener noreferrer" title="Chat öffnen zum Hochladen neuer Depot-Fotos / Abrechnungen">📸 Depot-Foto (Chat)</a>`
       : "";
+
+    const offenCls = offenGv !== null && offenGv !== undefined ? (Number(offenGv) >= 0 ? "pl-pill-pos" : "pl-pill-neg") : "pl-pill-flat";
+    const realCls = realisierteCount > 0 ? (realisiertGv >= 0 ? "pl-pill-pos" : "pl-pill-neg") : "pl-pill-flat";
+    const totalBalCls = gesamtBilanz !== null && gesamtBilanz !== undefined ? (Number(gesamtBilanz) >= 0 ? "pl-pill-pos" : "pl-pill-neg") : "pl-pill-flat";
+
+    const balanceHtml =
+      offenGv !== null && offenGv !== undefined
+        ? `<div class="pl-balance-row">
+             <span class="pl-pill ${offenCls}" title="Summe aller offenen Positionen mit bekanntem Einstand">
+               Offen (seit Kauf): <strong>${this._fmtSignedEur(offenGv)} (${this._fmtPct(offenPct)})</strong>
+             </span>
+             <span class="pl-pill ${realCls}" title="Verbuchte Gewinne/Verluste aus verkauften Positionen">
+               Realisiert (${realisierteCount} ${realisierteCount === 1 ? "Verkauf" : "Verkäufe"}): <strong>${this._fmtSignedEur(realisiertGv)}</strong>
+             </span>
+             <span class="pl-pill ${totalBalCls}" title="Gesamtbilanz = Offen + Realisiert">
+               Gesamtbilanz: <strong>${this._fmtSignedEur(gesamtBilanz)}</strong>
+             </span>
+           </div>`
+        : "";
+
+    const marketLabel =
+      openMarkets > 0
+        ? `${openMarkets} Markt${openMarkets === 1 ? "" : "e"} offen`
+        : "Börsen geschl.";
 
     return `
       <div class="hero">
         <div class="hero-main" data-entity="sensor.investment_agent_depot_gesamt" title="Klick für Gesamtdepot-Verlauf">
-          <div class="hero-kicker">INVESTMENT-AGENT V16.38 · LIVE-DEPOTWERT</div>
+          <div class="hero-kicker">INVESTMENT-AGENT V16.38 · DEPOTWERT & GESAMTBILANZ</div>
           <div class="hero-value">${this._fmtEur(depotTotal)}</div>
+          ${balanceHtml}
           <div class="hero-split">
-            <span class="split-pill" data-entity="sensor.investment_agent_depot_ing">ING <strong>${this._fmtEur(depotIng)}</strong> (${ingPct} %)</span>
-            <span class="split-pill" data-entity="sensor.investment_agent_depot_bison">BISON <strong>${this._fmtEur(depotBison)}</strong> (${bisonPct} %)</span>
-            <span class="split-pill muted">● ${liveHits}/${activeCount} Live · Kurse: <strong>${quotesAge}</strong></span>
+            <span class="split-pill" data-entity="sensor.investment_agent_depot_ing">
+              ING <strong>${this._fmtEur(depotIng)}</strong> (${ingPct} %)${ingGvPct !== null && ingGvPct !== undefined ? ` <span class="${Number(ingGvPct) >= 0 ? "pos" : "neg"} strong">${this._fmtPct(ingGvPct)}</span>` : ""}
+            </span>
+            <span class="split-pill" data-entity="sensor.investment_agent_depot_bison">
+              BISON <strong>${this._fmtEur(depotBison)}</strong> (${bisonPct} %)${bisonGvPct !== null && bisonGvPct !== undefined ? ` <span class="${Number(bisonGvPct) >= 0 ? "pos" : "neg"} strong">${this._fmtPct(bisonGvPct)}</span>` : ""}
+            </span>
+            <span class="split-pill muted">● ${liveHits}/${activeCount} Kurse · ${marketLabel} · <strong>${quotesAge}</strong></span>
           </div>
           <div class="alloc-bar" aria-hidden="true">
             <div class="alloc-ing" style="width:${ingPct}%"></div>
@@ -749,7 +809,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       ${summaryBanner}
 
       <div class="rank-head">
-        <div class="sec-title">Kauf- & Verkaufsempfehlungen nach Wichtigkeit (%)</div>
+        <div class="sec-title">Kauf- & Verkaufsempfehlungen nach Priorität (%)</div>
         <div class="filters" style="margin:0">
           <button class="chip ${this._ovFilter === "ALL" ? "active" : ""}" data-ov-filter="ALL">Alle (${allRanked.length})</button>
           <button class="chip ${this._ovFilter === "TOP" ? "active" : ""}" data-ov-filter="TOP">Wichtig (≥ 60 %)</button>
@@ -814,6 +874,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       filtered.sort((a, b) => (a.prioritaet || 50) - (b.prioritaet || 50) || b.wert - a.wert);
     } else if (this._sort === "value") {
       filtered.sort((a, b) => b.wert - a.wert);
+    } else if (this._sort === "pl_desc") {
+      filtered.sort((a, b) => (b.gewinn_verlust_eur ?? -999999) - (a.gewinn_verlust_eur ?? -999999));
+    } else if (this._sort === "pl_asc") {
+      filtered.sort((a, b) => (a.gewinn_verlust_eur ?? 999999) - (b.gewinn_verlust_eur ?? 999999));
     } else if (this._sort === "day_desc") {
       filtered.sort((a, b) => (b.tagesaenderung_prozent ?? -999) - (a.tagesaenderung_prozent ?? -999));
     } else if (this._sort === "day_asc") {
@@ -834,8 +898,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 <th class="r">Stück</th>
                 <th class="r">Kurs</th>
                 <th class="r">Wert</th>
-                <th class="r">${TF_LABELS[this._range]}</th>
-                <th>Verlauf</th>
+                <th class="r">Seit Kauf</th>
+                <th class="r">1T</th>
+                <th>Verlauf (${TF_LABELS[this._range]})</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -844,21 +909,30 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 .map((p) => {
                   const badge = this._badgeMeta(p.kategorie);
                   const ser = this._getSeriesForItem(p);
-                  const pct = ser.changePct !== null ? ser.changePct : p.tagesaenderung_prozent;
-                  const pctCls = pct > 0 ? "pos" : pct < 0 ? "neg" : "muted";
+                  const d = p.tagesaenderung_prozent;
+                  const dCls = d > 0 ? "pos" : d < 0 ? "neg" : "muted";
+                  const hasPL =
+                    (p.gewinn_verlust_eur !== null && p.gewinn_verlust_eur !== undefined) ||
+                    (p.rendite_prozent !== null && p.rendite_prozent !== undefined);
+                  const isGain = hasPL ? Number(p.gewinn_verlust_eur ?? p.rendite_prozent) >= 0 : null;
+                  const plCls = isGain === true ? "pos" : isGain === false ? "neg" : "muted";
+                  const chartColor = isGain === true ? "#22c55e" : isGain === false ? "#ef4444" : null;
                   const kDigits = Number(p.kurs_eur) < 1 ? 4 : 2;
                   return `
                     <tr data-entity="${p.entityId}">
                       <td>
                         <div class="t-name">${p.name}</div>
-                        <div class="t-sub">${p.plattform} · ${p.symbol} · ${p.depot_anteil_prozent || 0} %</div>
+                        <div class="t-sub">${p.plattform} · ${p.symbol} · ${p.markt_status || "Schlusskurs"} · ${p.depot_anteil_prozent || 0} %</div>
                       </td>
                       <td>${this._isinBtn(p.isin)}</td>
                       <td class="r mono">${Number(p.menge).toLocaleString("de-DE", { maximumFractionDigits: 4 })}</td>
                       <td class="r mono">${this._fmtEur(p.kurs_eur, kDigits)}</td>
                       <td class="r mono strong">${this._fmtEur(p.wert)}</td>
-                      <td class="r mono ${pctCls}">${this._fmtPct(pct)}</td>
-                      <td>${this._buildAreaChartSvg(ser, "t_" + p.slug, true)}</td>
+                      <td class="r mono strong ${plCls}">
+                        ${hasPL ? `${this._fmtSignedEur(p.gewinn_verlust_eur)}<div class="t-sub ${plCls}">${this._fmtPct(p.rendite_prozent)}</div>` : "—"}
+                      </td>
+                      <td class="r mono ${dCls}">${this._fmtPct(d)}</td>
+                      <td>${this._buildAreaChartSvg(ser, "t_" + p.slug, true, chartColor)}</td>
                       <td><span class="badge ${badge.cls}">${p.aktion_label || badge.label}</span></td>
                     </tr>`;
                 })
@@ -878,12 +952,34 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
               const dayPillCls = d > 0 ? "pill-pos" : d < 0 ? "pill-neg" : "pill-flat";
               const kDigits = Number(p.kurs_eur) < 1 ? 4 : 2;
               const mengeFmt = Number(p.menge).toLocaleString("de-DE", { maximumFractionDigits: 4 });
+
+              const hasPL =
+                (p.gewinn_verlust_eur !== null && p.gewinn_verlust_eur !== undefined) ||
+                (p.rendite_prozent !== null && p.rendite_prozent !== undefined);
+              const isGain = hasPL ? Number(p.gewinn_verlust_eur ?? p.rendite_prozent) >= 0 : null;
+              const cardPlCls = isGain === true ? "card-pl-pos" : isGain === false ? "card-pl-neg" : "";
+              const chartBoxCls = isGain === true ? "chart-box-pos" : isGain === false ? "chart-box-neg" : "chart-box-flat";
+              const chartColor = isGain === true ? "#22c55e" : isGain === false ? "#ef4444" : null;
+              const plBannerCls = isGain === true ? "pl-bar-pos" : isGain === false ? "pl-bar-neg" : "pl-bar-flat";
+
+              const plText = hasPL
+                ? `${p.gewinn_verlust_eur !== null && p.gewinn_verlust_eur !== undefined ? this._fmtSignedEur(p.gewinn_verlust_eur) : ""}${p.rendite_prozent !== null && p.rendite_prozent !== undefined ? ` (${this._fmtPct(p.rendite_prozent)})` : ""}`
+                : "Einstand offen";
+
+              const mktInfo = [p.plattform, p.symbol || "—", p.exchange, p.markt_status]
+                .filter(Boolean)
+                .join(" · ");
+              const netTag =
+                p.wert > 0 && p.wert < 300 && p.netto_verkauf_eur !== null && p.netto_verkauf_eur !== undefined
+                  ? `<span class="sc-meta" title="Geschätzter Nettoerlös nach ING/BISON-Gebühren">Netto ~${this._fmtEur(p.netto_verkauf_eur)}</span>`
+                  : "";
+
               return `
-                <div class="stock-card" data-entity="${p.entityId}">
+                <div class="stock-card ${cardPlCls}" data-entity="${p.entityId}">
                   <div class="sc-head">
                     <div class="sc-id">
                       <div class="sc-name">${p.name}</div>
-                      <div class="sc-meta">${p.plattform} · ${p.symbol || "—"}</div>
+                      <div class="sc-meta">${mktInfo}</div>
                     </div>
                     <span class="badge ${badge.cls}">${p.aktion_label || badge.label}</span>
                   </div>
@@ -893,15 +989,21 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                       <div class="sc-val">${this._fmtEur(p.wert)}</div>
                       <div class="sc-sub">${mengeFmt} Stk. × ${this._fmtEur(p.kurs_eur, kDigits)} · ${p.depot_anteil_prozent || 0} %</div>
                     </div>
-                    <span class="day-pill ${dayPillCls}" title="Tagesänderung">Heute ${this._fmtPct(d)}</span>
+                    <span class="day-pill ${dayPillCls}" title="Veränderung zum letzten Handelstag (1T)">1T ${this._fmtPct(d)}</span>
                   </div>
 
-                  <div class="sc-chart">
-                    ${this._buildAreaChartSvg(ser, "p_" + p.slug, false)}
+                  <div class="sc-pl-bar ${plBannerCls}">
+                    <span>Seit Kauf</span>
+                    <strong>${plText}</strong>
+                  </div>
+
+                  <div class="sc-chart ${chartBoxCls}">
+                    ${this._buildAreaChartSvg(ser, "p_" + p.slug, false, chartColor)}
                   </div>
 
                   <div class="sc-foot">
                     ${this._isinBtn(p.isin)}
+                    ${netTag}
                     ${
                       p.kursEntityId
                         ? `<button class="mini-btn" data-more="${p.kursEntityId}">HA-History</button>`
@@ -920,16 +1022,18 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       <div class="toolbar">
         <div>
           <div class="title">${this._config.title || "Meine Positionen"}</div>
-          <div class="subtitle">${all.length} aktive Positionen · Zeitraum: <strong>${TF_LABELS[this._range]}</strong>${this._loadingRange ? " (lade …)" : ""} · Klick öffnet HA-Detailverlauf</div>
+          <div class="subtitle">${all.length} aktive Positionen · Rahmen & Chartfarbe = <strong>Seit Kauf (Grün/Rot)</strong> · Verlauf: <strong>${TF_LABELS[this._range]}</strong>${this._loadingRange ? " (lade …)" : ""}</div>
         </div>
         <div class="controls">
           ${this._renderTimeframeBar()}
           <input class="search" type="search" placeholder="Suchen…" value="${this._search.replace(/"/g, "&quot;")}" />
           <select class="select-sort">
-            <option value="prio" ${this._sort === "prio" ? "selected" : ""}>Sort: Wichtigkeit</option>
+            <option value="prio" ${this._sort === "prio" ? "selected" : ""}>Sort: Priorität</option>
             <option value="value" ${this._sort === "value" ? "selected" : ""}>Sort: Wert €</option>
-            <option value="day_desc" ${this._sort === "day_desc" ? "selected" : ""}>Sort: Gewinner</option>
-            <option value="day_asc" ${this._sort === "day_asc" ? "selected" : ""}>Sort: Verlierer</option>
+            <option value="pl_desc" ${this._sort === "pl_desc" ? "selected" : ""}>Sort: Gewinn €</option>
+            <option value="pl_asc" ${this._sort === "pl_asc" ? "selected" : ""}>Sort: Verlust €</option>
+            <option value="day_desc" ${this._sort === "day_desc" ? "selected" : ""}>Sort: 1T Gewinner</option>
+            <option value="day_asc" ${this._sort === "day_asc" ? "selected" : ""}>Sort: 1T Verlierer</option>
           </select>
           <div class="view-switch">
             <button class="vs-btn ${this._view === "cards" ? "active" : ""}" data-view="cards">Kacheln</button>
@@ -975,6 +1079,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         const dayPillCls = d > 0 ? "pill-pos" : d < 0 ? "pill-neg" : "pill-flat";
         const price = s.kurs_eur ?? s.state;
         const kDigits = Number(price) < 1 ? 4 : 2;
+        const mktSub = [s.exchange, s.markt_status || (s.live ? "Schlusskurs" : "Referenz")]
+          .filter(Boolean)
+          .join(" · ");
         return `
           <div class="stock-card" data-entity="${s.entityId || ""}">
             <div class="sc-head">
@@ -988,12 +1095,12 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
             <div class="sc-price-row">
               <div>
                 <div class="sc-val">${this._fmtEur(price, kDigits)}</div>
-                <div class="sc-sub">${s.live ? "● Live-Kurs" : "○ Referenz"}</div>
+                <div class="sc-sub">${mktSub}</div>
               </div>
-              <span class="day-pill ${dayPillCls}">Heute ${this._fmtPct(d)}</span>
+              <span class="day-pill ${dayPillCls}" title="Veränderung zum letzten Handelstag (1T)">1T ${this._fmtPct(d)}</span>
             </div>
 
-            <div class="sc-chart">
+            <div class="sc-chart chart-box-flat">
               ${this._buildAreaChartSvg(ser, "w_" + (s.slug || s.slot), false)}
             </div>
 
@@ -1056,6 +1163,17 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .hero-main { cursor: pointer; }
         .hero-kicker { font-size: 11px; letter-spacing: 0.06em; font-weight: 600; color: var(--secondary-text-color); }
         .hero-value { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; color: var(--primary-text-color); }
+        .pl-balance-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+        .pl-pill {
+          display: inline-flex; align-items: center; gap: 4px;
+          padding: 4px 9px; border-radius: 8px; font-size: 11.5px;
+          font-variant-numeric: tabular-nums; border: 1px solid var(--divider-color);
+          background: var(--secondary-background-color, rgba(127,127,127,0.08));
+          color: var(--primary-text-color);
+        }
+        .pl-pill-pos { border-color: rgba(34,197,94,0.55); background: rgba(34,197,94,0.12); color: #22c55e; }
+        .pl-pill-neg { border-color: rgba(239,68,68,0.55); background: rgba(239,68,68,0.12); color: #ef4444; }
+        .pl-pill-flat { color: var(--secondary-text-color); }
         .hero-split { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--secondary-text-color); }
         .split-pill { cursor: pointer; }
         .split-pill strong { color: var(--primary-text-color); }
@@ -1185,7 +1303,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .accent-blue { border-left-color: #3b82f6; }
         .accent-muted { border-left-color: var(--secondary-text-color); }
 
-        .rank-pct-box { display: flex; flex-direction: column; gap: 4px; }
+        .rank-pct-box { display: flex; flex-direction: column; gap: 3px; }
+        .rank-prio-lbl { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color); line-height: 1; }
         .rank-pct { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
         .rank-bar-track { width: 100%; height: 5px; border-radius: 999px; background: var(--divider-color); overflow: hidden; }
         .rank-bar-fill { height: 100%; border-radius: 999px; }
@@ -1250,7 +1369,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         }
         .stock-card {
           background: var(--secondary-background-color, rgba(127,127,127,0.07));
-          border: 1px solid var(--divider-color);
+          border: 1.5px solid var(--divider-color);
           border-radius: 14px;
           padding: 13px;
           cursor: pointer;
@@ -1258,6 +1377,14 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           flex-direction: column;
           gap: 8px;
           transition: border-color 0.15s ease, transform 0.15s ease;
+        }
+        .stock-card.card-pl-pos {
+          border-color: rgba(34,197,94,0.68);
+          background: linear-gradient(180deg, rgba(34,197,94,0.09) 0%, rgba(34,197,94,0.02) 100%);
+        }
+        .stock-card.card-pl-neg {
+          border-color: rgba(239,68,68,0.68);
+          background: linear-gradient(180deg, rgba(239,68,68,0.09) 0%, rgba(239,68,68,0.02) 100%);
         }
         .stock-card:hover { border-color: var(--primary-color); transform: translateY(-1px); }
         .card-free { opacity: 0.65; border-style: dashed; cursor: default; }
@@ -1273,12 +1400,39 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .sc-val { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--primary-text-color); line-height: 1.15; }
         .sc-sub { font-size: 11px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; margin-top: 2px; }
 
+        .sc-pl-bar {
+          display: flex; justify-content: space-between; align-items: center; gap: 6px;
+          padding: 5px 9px; border-radius: 8px; font-size: 12px;
+          font-variant-numeric: tabular-nums;
+          border: 1px solid var(--divider-color);
+        }
+        .pl-bar-pos { background: rgba(34,197,94,0.16); border-color: rgba(34,197,94,0.45); color: #22c55e; }
+        .pl-bar-neg { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.45); color: #ef4444; }
+        .pl-bar-flat { background: rgba(127,127,127,0.08); color: var(--secondary-text-color); }
+
         .day-pill { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 3px 8px; border-radius: 8px; white-space: nowrap; }
         .pill-pos { background: rgba(34,197,94,0.16); color: #22c55e; }
         .pill-neg { background: rgba(239,68,68,0.16); color: #ef4444; }
         .pill-flat { background: rgba(127,127,127,0.15); color: var(--secondary-text-color); }
 
-        .sc-chart { margin-top: 2px; }
+        .sc-chart {
+          margin-top: 2px;
+          padding: 7px 8px 6px;
+          border-radius: 10px;
+          border: 1.5px solid var(--divider-color);
+          background: var(--card-background-color);
+        }
+        .sc-chart.chart-box-pos {
+          border-color: rgba(34,197,94,0.75);
+          background: rgba(34,197,94,0.06);
+        }
+        .sc-chart.chart-box-neg {
+          border-color: rgba(239,68,68,0.75);
+          background: rgba(239,68,68,0.06);
+        }
+        .sc-chart.chart-box-flat {
+          border-color: var(--divider-color);
+        }
         .chart-top-meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; margin-bottom: 3px; }
         .tf-pill {
           font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 5px;

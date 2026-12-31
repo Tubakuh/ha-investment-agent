@@ -123,7 +123,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         if w.get("aktiv")
                     ]
                     news_map, news_count = await self._news_fetcher.fetch_batch(
-                        instruments, max_per_item=2
+                        instruments, max_per_item=3
                     )
 
                 self.ai_status.update(
@@ -218,7 +218,30 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ing_eur = 0.0
         bison_eur = 0.0
         live_hits = 0
+        open_markets_count = 0
         missing_quotes: list[str] = []
+
+        # Offene Gewinn-/Verlust-Summen (nur Positionen mit bekanntem Einstand > 0)
+        einstand_gesamt = 0.0
+        wert_mit_einstand_gesamt = 0.0
+        einstand_bekannt_anzahl = 0
+        ing_einstand = 0.0
+        ing_wert_mit_einstand = 0.0
+        bison_einstand = 0.0
+        bison_wert_mit_einstand = 0.0
+
+        def _estimate_net_sell(wert: float, plattform: str, symbol: str) -> tuple[float, float]:
+            """Berechnet realistische Verkaufsgebühr & Netto-Erlös (ING Direkthandel / BISON Spread)."""
+            if wert <= 0:
+                return 0.0, 0.0
+            if plattform == "BISON":
+                sym_u = (symbol or "").upper()
+                spread_rate = 0.0125 if sym_u.startswith(("BTC", "ETH")) else 0.0175
+                fee = round(wert * spread_rate, 2)
+                return fee, max(0.0, round(wert - fee, 2))
+            # ING Direkthandel: 4,90 EUR + 0,25 %, max. 69,90 EUR
+            fee = min(69.90, round(4.90 + 0.0025 * wert, 2))
+            return fee, max(0.0, round(wert - fee, 2))
 
         # 1. Alle Positionen (auch verkaufte mit aktiv=False, damit Sensoren sauber deaktivieren)
         for pos in all_positions:
@@ -241,7 +264,11 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 kurs_original = quote.get("kurs_original")
                 waehrung = quote.get("waehrung", "EUR")
                 tages_pct = quote.get("tagesaenderung_prozent")
+                monats_pct = quote.get("monatsaenderung_prozent")
                 quelle = quote.get("quelle", "Yahoo Finance")
+                exchange = quote.get("exchange") or quote.get("boerse") or ""
+                boerse_offen = bool(quote.get("boerse_offen", False))
+                markt_status = quote.get("markt_status") or ("Börse offen" if boerse_offen else "Schlusskurs")
                 kurszeit = quote.get("kurszeit")
                 sparkline = quote.get("sparkline_30d", [])
                 spark_start = quote.get("sparkline_30d_start")
@@ -251,7 +278,11 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 kurs_original = kurs_eur
                 waehrung = "EUR"
                 tages_pct = None
+                monats_pct = None
                 quelle = "Lokaler Snapshot (Fallback)"
+                exchange = ""
+                boerse_offen = False
+                markt_status = "Snapshot"
                 kurszeit = pos.get("wert_stand")
                 sparkline = []
                 spark_start = None
@@ -261,24 +292,43 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 kurs_original = None
                 waehrung = "EUR"
                 tages_pct = None
+                monats_pct = None
                 quelle = "Keine Kursquelle"
+                exchange = ""
+                boerse_offen = False
+                markt_status = "Unbekannt"
                 kurszeit = None
                 sparkline = []
                 spark_start = None
                 spark_end = None
 
+            if aktiv and boerse_offen:
+                open_markets_count += 1
+
             wert_eur = round(menge * kurs_eur, 2) if aktiv else 0.0
+            plattform = pos.get("plattform", "ING")
+            verkauf_gebuehr_eur, netto_verkauf_eur = _estimate_net_sell(wert_eur, plattform, symbol) if aktiv else (0.0, 0.0)
 
             einstand = pos.get("einstand_eur")
             gewinn_eur = None
             rendite_pct = pos.get("rendite_prozent_anzeige")
             if aktiv and isinstance(einstand, (int, float)) and einstand > 0 and wert_eur > 0:
-                gewinn_eur = round(wert_eur - float(einstand), 2)
-                rendite_pct = round(((wert_eur - float(einstand)) / float(einstand)) * 100.0, 2)
+                einstand_f = float(einstand)
+                gewinn_eur = round(wert_eur - einstand_f, 2)
+                rendite_pct = round(((wert_eur - einstand_f) / einstand_f) * 100.0, 2)
+                einstand_gesamt += einstand_f
+                wert_mit_einstand_gesamt += wert_eur
+                einstand_bekannt_anzahl += 1
+                if plattform == "BISON":
+                    bison_einstand += einstand_f
+                    bison_wert_mit_einstand += wert_eur
+                else:
+                    ing_einstand += einstand_f
+                    ing_wert_mit_einstand += wert_eur
 
             if aktiv:
                 total_eur += wert_eur
-                if pos.get("plattform") == "BISON":
+                if plattform == "BISON":
                     bison_eur += wert_eur
                 else:
                     ing_eur += wert_eur
@@ -289,7 +339,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "symbol": symbol,
                 "isin": pos.get("isin", "ISIN nicht bestätigt"),
                 "isin_status": pos.get("isin_status", ""),
-                "plattform": pos.get("plattform", "ING"),
+                "plattform": plattform,
                 "anlageklasse": pos.get("anlageklasse", "Aktie"),
                 "menge": menge,
                 "aktiv": aktiv,
@@ -301,6 +351,12 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "gewinn_verlust_eur": gewinn_eur,
                 "rendite_prozent": rendite_pct,
                 "tagesaenderung_prozent": tages_pct,
+                "monatsaenderung_prozent": monats_pct,
+                "verkauf_gebuehr_eur": verkauf_gebuehr_eur,
+                "netto_verkauf_eur": netto_verkauf_eur,
+                "exchange": exchange,
+                "boerse_offen": boerse_offen,
+                "markt_status": markt_status,
                 "depot_anteil_prozent": 0.0,  # wird unten berechnet
                 "kategorie": pos.get("kategorie", "HALTEN"),
                 "prioritaet": int(pos.get("prioritaet", 50)),
@@ -320,6 +376,51 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         total_eur = round(total_eur, 2)
         ing_eur = round(ing_eur, 2)
         bison_eur = round(bison_eur, 2)
+
+        offen_gv_eur = round(wert_mit_einstand_gesamt - einstand_gesamt, 2) if einstand_gesamt > 0 else None
+        offen_rendite_pct = round(((wert_mit_einstand_gesamt - einstand_gesamt) / einstand_gesamt) * 100.0, 2) if einstand_gesamt > 0 else None
+        ing_offen_gv_eur = round(ing_wert_mit_einstand - ing_einstand, 2) if ing_einstand > 0 else None
+        ing_offen_rendite_pct = round(((ing_wert_mit_einstand - ing_einstand) / ing_einstand) * 100.0, 2) if ing_einstand > 0 else None
+        bison_offen_gv_eur = round(bison_wert_mit_einstand - bison_einstand, 2) if bison_einstand > 0 else None
+        bison_offen_rendite_pct = round(((bison_wert_mit_einstand - bison_einstand) / bison_einstand) * 100.0, 2) if bison_einstand > 0 else None
+
+        # Realisierte Gewinne/Verluste aus verkauften Positionen
+        realized_raw: list[dict[str, Any]] = portfolio_raw.get("realisierte_trades") or []
+        realisiert_gv_eur = round(
+            sum(float(t.get("gewinn_verlust_eur") or 0.0) for t in realized_raw if isinstance(t, dict)),
+            2,
+        )
+        ing_realisiert_gv_eur = round(
+            sum(
+                float(t.get("gewinn_verlust_eur") or 0.0)
+                for t in realized_raw
+                if isinstance(t, dict) and t.get("plattform", "ING") != "BISON"
+            ),
+            2,
+        )
+        bison_realisiert_gv_eur = round(
+            sum(
+                float(t.get("gewinn_verlust_eur") or 0.0)
+                for t in realized_raw
+                if isinstance(t, dict) and t.get("plattform") == "BISON"
+            ),
+            2,
+        )
+        gesamt_bilanz_eur = (
+            round(offen_gv_eur + realisiert_gv_eur, 2)
+            if offen_gv_eur is not None
+            else (realisiert_gv_eur if realized_raw else None)
+        )
+        compact_realized = [
+            {
+                "name": t.get("name"),
+                "plattform": t.get("plattform", "ING"),
+                "verkauf_datum": t.get("verkauf_datum"),
+                "gewinn_verlust_eur": t.get("gewinn_verlust_eur"),
+            }
+            for t in realized_raw[-12:]
+            if isinstance(t, dict)
+        ]
 
         for item in enriched_positions.values():
             if item["aktiv"] and total_eur > 0:
@@ -348,6 +449,10 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "kurs_original": quote.get("kurs_original") if quote else None,
                 "waehrung": quote.get("waehrung", "EUR") if quote else "EUR",
                 "tagesaenderung_prozent": quote.get("tagesaenderung_prozent") if quote else None,
+                "monatsaenderung_prozent": quote.get("monatsaenderung_prozent") if quote else None,
+                "exchange": (quote.get("exchange") or quote.get("boerse") or "") if quote else "",
+                "boerse_offen": bool(quote.get("boerse_offen", False)) if quote else False,
+                "markt_status": quote.get("markt_status", "Schlusskurs") if quote else "Slot frei",
                 "quelle": quote.get("quelle", "Referenz") if quote else "Slot frei",
                 "kurszeit": quote.get("kurszeit") if quote else None,
                 "live": bool(quotes.get(symbol)) if aktiv else False,
@@ -452,6 +557,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "status_kurz": status_kurz,
             "fx_rates": fx_rates,
             "live_hits": live_hits,
+            "open_markets_count": open_markets_count,
             "active_position_count": len(active_positions),
             "active_watchlist_count": len(active_slots),
             "missing_quotes": missing_quotes,
@@ -460,6 +566,22 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "ing_eur": ing_eur,
                 "bison_eur": bison_eur,
                 "halten_anzahl": halten_count,
+                "einstand_gesamt_eur": round(einstand_gesamt, 2) if einstand_gesamt > 0 else None,
+                "einstand_bekannt_anzahl": einstand_bekannt_anzahl,
+                "offen_gv_eur": offen_gv_eur,
+                "offen_rendite_prozent": offen_rendite_pct,
+                "ing_einstand_eur": round(ing_einstand, 2) if ing_einstand > 0 else None,
+                "ing_offen_gv_eur": ing_offen_gv_eur,
+                "ing_offen_rendite_prozent": ing_offen_rendite_pct,
+                "bison_einstand_eur": round(bison_einstand, 2) if bison_einstand > 0 else None,
+                "bison_offen_gv_eur": bison_offen_gv_eur,
+                "bison_offen_rendite_prozent": bison_offen_rendite_pct,
+                "realisiert_gv_eur": realisiert_gv_eur,
+                "ing_realisiert_gv_eur": ing_realisiert_gv_eur,
+                "bison_realisiert_gv_eur": bison_realisiert_gv_eur,
+                "realisierte_trades_anzahl": len(realized_raw),
+                "realisierte_trades": compact_realized,
+                "gesamt_bilanz_eur": gesamt_bilanz_eur,
             },
             "counts": {
                 "verkaufen": len(verkaufen),

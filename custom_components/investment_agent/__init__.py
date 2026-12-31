@@ -55,6 +55,7 @@ SERVICE_SET_WATCHLIST_SLOT = "set_watchlist_slot"
 SERVICE_REFRESH_NOW = "refresh_now"
 SERVICE_UPDATE_SIGNALS = "update_signals"
 SERVICE_RUN_AI_REVIEW = "run_ai_review"
+SERVICE_RECORD_REALIZED_TRADE = "record_realized_trade"
 
 SET_POSITION_SCHEMA = vol.Schema(
     {
@@ -104,6 +105,21 @@ UPDATE_SIGNALS_SCHEMA = vol.Schema(
 RUN_AI_REVIEW_SCHEMA = vol.Schema(
     {
         vol.Optional("mode", default="full"): vol.In(["slim", "full"]),
+    }
+)
+
+RECORD_REALIZED_TRADE_SCHEMA = vol.Schema(
+    {
+        vol.Required("name"): cv.string,
+        vol.Optional("plattform", default="ING"): vol.In(["ING", "BISON"]),
+        vol.Optional("anlageklasse", default="Aktie"): vol.In(["Aktie", "ETF", "Krypto"]),
+        vol.Optional("menge"): vol.Coerce(float),
+        vol.Optional("verkauf_datum"): cv.string,
+        vol.Optional("einstand_eur"): vol.Coerce(float),
+        vol.Optional("erloes_eur"): vol.Coerce(float),
+        vol.Optional("gebuehren_eur", default=0.0): vol.Coerce(float),
+        vol.Optional("gewinn_verlust_eur"): vol.Coerce(float),
+        vol.Optional("notiz", default=""): cv.string,
     }
 )
 
@@ -251,6 +267,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         mode = str(call.data.get("mode", "full"))
         hass.async_create_task(coordinator.async_run_ai_review(mode=mode))
 
+    async def _svc_record_realized_trade(call: ServiceCall) -> None:
+        await hass.async_add_executor_job(
+            lambda: storage.record_realized_trade(**dict(call.data))
+        )
+        await coordinator.async_request_refresh()
+
     hass.services.async_register(
         DOMAIN, SERVICE_SET_POSITION, _svc_set_position, schema=SET_POSITION_SCHEMA
     )
@@ -263,6 +285,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     hass.services.async_register(
         DOMAIN, SERVICE_RUN_AI_REVIEW, _svc_run_ai_review, schema=RUN_AI_REVIEW_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_RECORD_REALIZED_TRADE,
+        _svc_record_realized_trade,
+        schema=RECORD_REALIZED_TRADE_SCHEMA,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

@@ -223,6 +223,56 @@ class LocalInvestmentStorage:
         )
         return entry
 
+    def record_realized_trade(
+        self,
+        *,
+        name: str,
+        plattform: str = "ING",
+        anlageklasse: str = "Aktie",
+        menge: float | None = None,
+        verkauf_datum: str | None = None,
+        einstand_eur: float | None = None,
+        erloes_eur: float | None = None,
+        gebuehren_eur: float = 0.0,
+        gewinn_verlust_eur: float | None = None,
+        notiz: str = "",
+    ) -> dict[str, Any]:
+        """Speichert realisierten Gewinn/Verlust eines Verkaufs für die Gesamtbilanz."""
+        data = self.load_portfolio()
+        trades: list[dict[str, Any]] = data.setdefault("realisierte_trades", [])
+        now_iso = datetime.now(timezone.utc).isoformat()
+        datum = (verkauf_datum or now_iso[:10]).strip()
+
+        gv = gewinn_verlust_eur
+        if gv is None and isinstance(erloes_eur, (int, float)) and isinstance(einstand_eur, (int, float)):
+            gv = round(float(erloes_eur) - float(einstand_eur) - float(gebuehren_eur or 0.0), 2)
+        if gv is None:
+            raise ValueError("Entweder gewinn_verlust_eur oder einstand_eur + erloes_eur angeben.")
+
+        entry = {
+            "id": f"TR-{slugify_key(name)}-{datum}-{len(trades) + 1}",
+            "name": name.strip(),
+            "plattform": plattform,
+            "anlageklasse": anlageklasse,
+            "menge": float(menge) if menge is not None else None,
+            "verkauf_datum": datum,
+            "einstand_eur": round(float(einstand_eur), 2) if einstand_eur is not None else None,
+            "erloes_eur": round(float(erloes_eur), 2) if erloes_eur is not None else None,
+            "gebuehren_eur": round(float(gebuehren_eur or 0.0), 2),
+            "gewinn_verlust_eur": round(float(gv), 2),
+            "notiz": (notiz or "").strip(),
+            "erfasst_am": now_iso,
+        }
+        trades.append(entry)
+        data["aktualisiert_am"] = now_iso
+        self._write_json(self.portfolio_path, data)
+        self.append_journal(
+            status="REALISIERTER_TRADE",
+            aktien_info=f"{entry['name']}: realisiert {entry['gewinn_verlust_eur']:+.2f} EUR ({datum})",
+            quelle="Home Assistant Service record_realized_trade",
+        )
+        return entry
+
     def update_signals(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Speichert neue V16.38-Signale (z. B. via Nabu-Casa-Webhook) und synchronisiert Status."""
         current = self.load_signals()
