@@ -79,9 +79,10 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         self._dynamic_entity_callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._last_quotes: dict[str, dict[str, Any]] = {}
+        self._last_market_intel: dict[str, Any] = {}
 
     async def async_run_ai_review(self, mode: str = "slim") -> dict[str, Any]:
-        """Führt einen V16.37/V16.38-Prüflauf inkl. kostenloser Live-News über Gemini aus."""
+        """Führt einen V16.40-Prüflauf inkl. kostenloser Live-News, Großaktionärs-/Whale- & Makrodaten aus."""
         if not self._gemini_api_key:
             self.ai_status.update(
                 {
@@ -99,7 +100,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         async with self._ai_lock:
             self.ai_status.update(
                 {
-                    "state": "Lädt Live-News & prüft mit Gemini …" if self._ai_free_news else "Prüft mit Gemini …",
+                    "state": "Lädt Live-News, Whales & Makro …" if self._ai_free_news else "Prüft mit Gemini …",
                     "running": True,
                     "last_mode": mode,
                     "last_error": None,
@@ -112,9 +113,11 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
                 coord_data = self.data or {}
                 news_map: dict[str, list[dict[str, str]]] = {}
+                market_intel: dict[str, Any] = dict(self._last_market_intel)
                 news_count = 0
                 if self._ai_free_news:
-                    # Kostenlose Live-News für alle aktiven Positionen & Watchlist-Kandidaten
+                    # Kostenlose Live-News (DE+EN) für alle aktiven Positionen & Watchlist-Kandidaten
+                    # plus globale Börsen-News, Großaktionäre/Krypto-Whales & Makro-Barometer
                     instruments: list[tuple[str, str]] = [
                         (p["name"], p.get("symbol") or "")
                         for p in (coord_data.get("positions") or {}).values()
@@ -124,13 +127,22 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         for w in (coord_data.get("watchlist_slots") or [])
                         if w.get("aktiv")
                     ]
-                    news_map, news_count = await self._news_fetcher.fetch_batch(
-                        instruments, max_per_item=3
+                    (news_map, title_news_count), fetched_intel = await asyncio.gather(
+                        self._news_fetcher.fetch_batch(instruments, max_per_item=3),
+                        self._news_fetcher.fetch_market_intel(force=False),
+                    )
+                    if fetched_intel:
+                        market_intel = fetched_intel
+                        self._last_market_intel = fetched_intel
+                    news_count = (
+                        title_news_count
+                        + len(market_intel.get("markt_news") or [])
+                        + len(market_intel.get("grossaktionaere_whales") or [])
                     )
 
                 self.ai_status.update(
                     {
-                        "state": f"Gemini prüft ({news_count} Live-News) …" if news_count else "Prüft mit Gemini …",
+                        "state": f"Gemini prüft ({news_count} News/Whales) …" if news_count else "Prüft mit Gemini …",
                         "news_count": news_count,
                     }
                 )
@@ -143,6 +155,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     coord_data=coord_data,
                     mode=mode,
                     news_map=news_map,
+                    market_intel=market_intel,
                 )
                 await self.hass.async_add_executor_job(self.storage.update_signals, result)
                 self.ai_status.update(
@@ -214,6 +227,16 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._last_quotes.update(quotes)
             except Exception as err:  # noqa: BLE001
                 _LOGGER.warning("Marktdatenabruf teilweise fehlgeschlagen: %s", err)
+
+        market_intel: dict[str, Any] = dict(self._last_market_intel)
+        if self._ai_free_news:
+            try:
+                fetched_intel = await self._news_fetcher.fetch_market_intel(force=False)
+                if fetched_intel:
+                    market_intel = fetched_intel
+                    self._last_market_intel = fetched_intel
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Makro-/News-/Whale-Abruf teilweise fehlgeschlagen: %s", err)
 
         enriched_positions: dict[str, dict[str, Any]] = {}
         total_eur = 0.0
@@ -645,6 +668,9 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 },
             ),
             "reconciliation": signals_raw.get("reconciliation", {}),
+            "market_intel": market_intel,
+            "ki_markt_whale_hinweise": signals_raw.get("markt_und_whale_hinweise", []),
+            "ki_neue_chancen": signals_raw.get("neue_chancen", []),
             "positions": enriched_positions,
             "watchlist_slots": enriched_slots,
             "watchlist_by_slug": watchlist_by_slug,

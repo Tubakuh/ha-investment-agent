@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.6.1";
+const CARD_VERSION = "v1.7.0";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -40,6 +40,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     };
     this._filter = "ALL";
     this._ovFilter = "ALL";
+    this._newsOpen = false;
+    this._newsTab = "ALL";
     this._showHold = true;
     this._view = "cards";
     this._search = "";
@@ -114,6 +116,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       mode,
       this._filter,
       this._ovFilter,
+      String(this._newsOpen),
+      this._newsTab,
       String(this._showHold),
       this._view,
       this._search,
@@ -130,6 +134,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         "sensor.investment_agent_depot_bison",
         "sensor.investment_agent_watchlist",
         "sensor.investment_agent_ki_status",
+        "sensor.investment_agent_markt_news",
       ]) {
         const st = states[k];
         if (st) parts.push(`${k}:${st.state}:${st.last_updated}`);
@@ -868,6 +873,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       </div>
 
       ${kiBarHtml}
+      ${this._renderMarketIntelSection()}
       ${summaryBanner}
 
       <div class="rank-head">
@@ -881,10 +887,184 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       </div>
 
       <div class="rank-list">${rankedHtml}</div>
+      ${this._renderNewChancesSection()}
 
       <div class="ov-foot">
         <span><strong>Schlussübersicht:</strong> ${schluss.verkaufen_text || "Keine freigegebene Verkaufsorder."} · ${schluss.kaufen_text || "Keine freigegebene Kauforder."}</span>
         <span class="ver-tag">${CARD_VERSION}</span>
+      </div>
+    `;
+  }
+
+  _escHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  _renderMarketIntelSection() {
+    const st = this._hass?.states["sensor.investment_agent_markt_news"];
+    const a = (st && st.attributes) || {};
+    const makro = a.makro || {};
+    const marktNews = Array.isArray(a.markt_news) ? a.markt_news : [];
+    const whales = Array.isArray(a.grossaktionaere_whales) ? a.grossaktionaere_whales : [];
+    const kiHints = Array.isArray(a.ki_markt_whale_hinweise) ? a.ki_markt_whale_hinweise : [];
+
+    // 1. Kompaktes Makro-, Angst- & Rohstoff-Barometer
+    const pills = [];
+    const fmtDiff = (d) =>
+      d !== null && d !== undefined
+        ? ` <span class="${Number(d) >= 0 ? "pos" : "neg"}">${Number(d) > 0 ? "+" : ""}${Number(d).toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%</span>`
+        : "";
+
+    if (makro.vix && makro.vix.wert !== undefined) {
+      const v = Number(makro.vix.wert);
+      const cls = v >= 25 ? "macro-red" : v >= 18 ? "macro-amber" : "macro-green";
+      pills.push(`<span class="macro-pill ${cls}" title="US-Angstbarometer (VIX)">VIX <strong>${v.toLocaleString("de-DE", { maximumFractionDigits: 1 })}</strong>${fmtDiff(makro.vix.diff_pct)}</span>`);
+    }
+    if (makro.crypto_fg && makro.crypto_fg.wert !== undefined) {
+      const fg = Number(makro.crypto_fg.wert);
+      const cls = fg <= 25 ? "macro-red" : fg >= 75 ? "macro-green" : "macro-amber";
+      pills.push(`<span class="macro-pill ${cls}" title="Crypto Fear & Greed Index (BISON-Stimmung)">Crypto F&G <strong>${fg}</strong> · ${this._escHtml(makro.crypto_fg.status || "")}</span>`);
+    }
+    for (const [key, fallbackLbl] of [
+      ["eurusd", "EUR/USD"],
+      ["kupfer", "Kupfer"],
+      ["gold", "Gold"],
+      ["oel", "Öl"],
+      ["us10y", "US 10J"],
+    ]) {
+      const m = makro[key];
+      if (!m || m.wert === undefined) continue;
+      const digits = key === "eurusd" ? 4 : key === "gold" ? 0 : 2;
+      const valStr = Number(m.wert).toLocaleString("de-DE", {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      });
+      const unitStr = m.einheit === "%" ? " %" : m.einheit === "USD/lb" ? " $/lb" : m.einheit === "USD" ? " $" : "";
+      pills.push(`<span class="macro-pill">${this._escHtml(m.label || fallbackLbl)} <strong>${valStr}${unitStr}</strong>${fmtDiff(m.diff_pct)}</span>`);
+    }
+
+    const macroHtml = pills.length
+      ? `<div class="macro-bar">${pills.join("")}</div>`
+      : "";
+
+    const totalItems = marktNews.length + whales.length;
+    if (!macroHtml && totalItems === 0 && kiHints.length === 0) return "";
+
+    // 2. Aufklappbarer Bereich für globale Börsen-News, Großaktionäre & Krypto-Whales
+    const allFeed = [
+      ...whales.map((x) => ({
+        ...x,
+        _group: String(x.kategorie || "").toLowerCase().includes("krypto") ? "CRYPTO" : "WHALES",
+      })),
+      ...marktNews.map((x) => ({ ...x, _group: "MARKET" })),
+    ];
+
+    const filteredFeed = allFeed.filter((item) => {
+      if (this._newsTab === "WHALES") return item._group === "WHALES";
+      if (this._newsTab === "CRYPTO") return item._group === "CRYPTO";
+      if (this._newsTab === "MARKET") return item._group === "MARKET";
+      return true;
+    });
+
+    const whaleCount = allFeed.filter((x) => x._group === "WHALES").length;
+    const cryptoWhaleCount = allFeed.filter((x) => x._group === "CRYPTO").length;
+
+    const kiHintsHtml = kiHints.length
+      ? `<div class="whale-ki-box">
+           <div class="whale-ki-title">🤖 KI-Einordnung (Makro, Großaktionäre & Krypto-Whales)</div>
+           <ul>${kiHints.map((h) => `<li>${this._escHtml(h)}</li>`).join("")}</ul>
+         </div>`
+      : "";
+
+    const drawerBodyHtml = this._newsOpen
+      ? `<div class="news-drawer-body">
+           ${kiHintsHtml}
+           <div class="filters" style="margin:6px 0 8px">
+             <button class="chip ${this._newsTab === "ALL" ? "active" : ""}" data-news-tab="ALL">Alle (${allFeed.length})</button>
+             <button class="chip ${this._newsTab === "WHALES" ? "active" : ""}" data-news-tab="WHALES">🏦 Großaktionäre & SEC (${whaleCount})</button>
+             <button class="chip ${this._newsTab === "CRYPTO" ? "active" : ""}" data-news-tab="CRYPTO">🐋 Krypto-Whales (${cryptoWhaleCount})</button>
+             <button class="chip ${this._newsTab === "MARKET" ? "active" : ""}" data-news-tab="MARKET">🌍 Börsen-News (${marktNews.length})</button>
+           </div>
+           <div class="news-list">
+             ${
+               filteredFeed.length
+                 ? filteredFeed
+                     .map((item) => {
+                       const tagCls =
+                         item._group === "WHALES"
+                           ? "nt-whale"
+                           : item._group === "CRYPTO"
+                           ? "nt-crypto"
+                           : "nt-market";
+                       const tagLbl = this._escHtml(item.kategorie || item.quelle || "News");
+                       const meta = [item.quelle, item.datum].filter(Boolean).map((s) => this._escHtml(s)).join(" · ");
+                       const inner = `
+                         <span class="news-tag ${tagCls}">${tagLbl}</span>
+                         <span class="news-title">${this._escHtml(item.titel)}</span>
+                         <span class="news-meta">${meta}</span>
+                       `;
+                       if (item.link && /^https?:\/\//i.test(item.link)) {
+                         return `<a class="news-item" href="${this._escHtml(item.link)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+                       }
+                       return `<div class="news-item">${inner}</div>`;
+                     })
+                     .join("")
+                 : `<div class="empty">Aktuell keine Meldungen in dieser Kategorie.</div>`
+             }
+           </div>
+         </div>`
+      : "";
+
+    const drawerHtml =
+      totalItems > 0 || kiHints.length > 0
+        ? `<div class="news-drawer">
+             <button class="news-toggle" data-toggle-news="1" aria-expanded="${this._newsOpen ? "true" : "false"}">
+               <span>📰 <strong>Börsen-News, Großaktionäre & Krypto-Whales</strong> · ${marktNews.length} Markt-News · ${whales.length} Großaktionäre/Whales${kiHints.length ? ` · ${kiHints.length} KI-Hinweise` : ""}</span>
+               <span class="news-chev">${this._newsOpen ? "Zuklappen ▴" : "Aufklappen ▾"}</span>
+             </button>
+             ${drawerBodyHtml}
+           </div>`
+        : "";
+
+    return `${macroHtml}${drawerHtml}`;
+  }
+
+  _renderNewChancesSection() {
+    const st = this._hass?.states["sensor.investment_agent_markt_news"];
+    const chancen = Array.isArray(st?.attributes?.ki_neue_chancen)
+      ? st.attributes.ki_neue_chancen
+      : [];
+    if (!chancen.length) return "";
+
+    return `
+      <div class="chances-wrap">
+        <div class="sec-title" style="margin-bottom:8px">🔎 Neu entdeckte Chancen aus Tages- & Großaktionärs-News (V16.40)</div>
+        <div class="chances-grid">
+          ${chancen
+            .map((c) => {
+              const isCheck = String(c.einordnung || "").toUpperCase().includes("KAUF");
+              const badgeCls = isCheck ? "b-blue" : "b-muted";
+              const idTag = [c.symbol, c.isin].filter(Boolean).map((s) => this._escHtml(s)).join(" · ");
+              return `
+                <div class="chance-card">
+                  <div class="chance-head">
+                    <div>
+                      <strong>${this._escHtml(c.name)}</strong>
+                      ${idTag ? `<div class="t-sub">${idTag}</div>` : ""}
+                    </div>
+                    <span class="badge ${badgeCls}">${this._escHtml(c.einordnung || "BEOBACHTEN")}</span>
+                  </div>
+                  ${c.thema ? `<div class="v40-chips"><span class="v40-chip v40-strat">${this._escHtml(c.thema)}</span></div>` : ""}
+                  <div class="rank-reason">${this._escHtml(c.begruendung || "")}</div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
       </div>
     `;
   }
@@ -1568,6 +1748,128 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .t-name { font-weight: 600; color: var(--primary-text-color); }
         .t-sub { font-size: 11px; color: var(--secondary-text-color); }
         .empty { font-size: 12px; color: var(--secondary-text-color); padding: 14px 4px; }
+
+        /* v1.7.0 Makro-Barometer, Aufklappbare News/Whales & Neue Chancen */
+        .macro-bar {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          margin-top: 10px;
+        }
+        .macro-pill {
+          font-size: 11px;
+          padding: 4px 8px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color);
+          background: var(--secondary-background-color, rgba(127,127,127,0.08));
+          color: var(--secondary-text-color);
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+        }
+        .macro-pill strong { color: var(--primary-text-color); }
+        .macro-green { border-color: rgba(34,197,94,0.45); }
+        .macro-amber { border-color: rgba(245,158,11,0.45); }
+        .macro-red { border-color: rgba(239,68,68,0.50); }
+
+        .news-drawer {
+          margin-top: 10px;
+          border: 1px solid var(--divider-color);
+          border-radius: 10px;
+          background: var(--secondary-background-color, rgba(127,127,127,0.06));
+          overflow: hidden;
+        }
+        .news-toggle {
+          width: 100%;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          padding: 9px 12px;
+          background: transparent;
+          border: none;
+          color: var(--primary-text-color);
+          font-size: 12px;
+          text-align: left;
+          cursor: pointer;
+        }
+        .news-toggle:hover { background: rgba(127,127,127,0.07); }
+        .news-chev { font-size: 11px; color: var(--secondary-text-color); white-space: nowrap; font-weight: 600; }
+        .news-drawer-body {
+          padding: 4px 12px 12px;
+          border-top: 1px solid var(--divider-color);
+        }
+        .whale-ki-box {
+          margin: 6px 0 8px;
+          padding: 8px 10px;
+          border-radius: 8px;
+          border: 1px solid rgba(168,85,247,0.35);
+          background: rgba(168,85,247,0.07);
+          font-size: 11.5px;
+          color: var(--primary-text-color);
+        }
+        .whale-ki-title { font-weight: 700; margin-bottom: 4px; font-size: 11.5px; }
+        .whale-ki-box ul { margin: 0; padding-left: 16px; line-height: 1.4; }
+        .whale-ki-box li { margin-bottom: 2px; }
+
+        .news-list {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+          max-height: 330px;
+          overflow-y: auto;
+        }
+        .news-item {
+          display: grid;
+          grid-template-columns: auto 1fr auto;
+          align-items: center;
+          gap: 8px;
+          padding: 7px 9px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color);
+          background: var(--card-background-color);
+          color: var(--primary-text-color);
+          text-decoration: none;
+          font-size: 12px;
+          transition: border-color 0.15s ease;
+        }
+        a.news-item:hover { border-color: var(--primary-color); }
+        @media (max-width: 620px) {
+          .news-item { grid-template-columns: 1fr; gap: 3px; }
+        }
+        .news-tag {
+          font-size: 10px;
+          font-weight: 700;
+          padding: 2px 6px;
+          border-radius: 6px;
+          white-space: nowrap;
+          justify-self: start;
+        }
+        .nt-whale { background: rgba(245,158,11,0.14); color: #f59e0b; border: 1px solid rgba(245,158,11,0.40); }
+        .nt-crypto { background: rgba(168,85,247,0.14); color: #c084fc; border: 1px solid rgba(168,85,247,0.40); }
+        .nt-market { background: rgba(59,130,246,0.12); color: #60a5fa; border: 1px solid rgba(59,130,246,0.35); }
+        .news-title { font-weight: 500; line-height: 1.3; }
+        .news-meta { font-size: 10.5px; color: var(--secondary-text-color); white-space: nowrap; }
+
+        .chances-wrap { margin-top: 14px; }
+        .chances-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+          gap: 9px;
+        }
+        .chance-card {
+          padding: 10px 12px;
+          border-radius: 10px;
+          border: 1px solid rgba(59,130,246,0.35);
+          background: var(--secondary-background-color, rgba(127,127,127,0.06));
+        }
+        .chance-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-start;
+          gap: 8px;
+          font-size: 13px;
+          color: var(--primary-text-color);
+        }
       </style>
       <ha-card>${body}</ha-card>
     `;
@@ -1620,6 +1922,20 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-ov-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this._ovFilter = btn.getAttribute("data-ov-filter");
+        this._render();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-toggle-news]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._newsOpen = !this._newsOpen;
+        this._render();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-news-tab]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._newsTab = btn.getAttribute("data-news-tab");
         this._render();
       });
     });

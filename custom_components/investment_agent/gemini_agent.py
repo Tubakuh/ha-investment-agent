@@ -88,10 +88,29 @@ VERBINDLICHE FACH- UND KONTROLLREGELN (V16.40 inkl. aller V16.38-Schutzregeln):
    - **PRIORITÄT (`wichtigkeit_prozent`, 1–100 = Handlungs-Priorität, NICHT Gewinnwahrscheinlichkeit):** 90–100 akut, 70–89 hoch, 45–69 mittel, 10–44 ruhig.
    - **RUHE-REGEL:** `notify_required` nur `true` bei materiell neuer kritischer Warnung oder vollständig verifizierter Order-Freigabe.
 
+8. GLOBALE MARKT-NEWS, MAKRO, GROSSAKTIONÄRE & KRYPTO-WHALES:
+   - Berücksichtige `makro_barometer` (VIX, US 10J-Zins, EUR/USD, Kupfer/Gold/Öl, Crypto Fear & Greed), `markt_news` und `grossaktionaere_und_whales` (SEC 13D >5 %, DE Stimmrechtsmitteilungen / Directors' Dealings, US Insider / 13F, Krypto-Whales & ETF-Zu-/Abflüsse).
+   - Trenne bei Großaktionären & Whales strikt zwischen frischen Käufen/Verkäufen (SEC 13D, Form 4, Stimmrechtsmeldung, ETF-Flow), verzögerten 13F-Quartalsbeständen und internen Umstrukturierungen.
+   - Fasse die 1–4 relevantesten Markt-/Großaktionärs-/Krypto-Whale-Signale für das Portfolio kurz in `markt_und_whale_hinweise` zusammen.
+   - Wenn aktuelle Börsen- oder Großaktionärs-News 1–3 wirklich überzeugende neue Chancen AUSSERHALB des aktuellen Depots/Watchlist zeigen, nenne sie in `neue_chancen` (immer nur `BEOBACHTEN` oder `KAUF PRÜFEN`, niemals ungeprüftes Kaufen).
+
 ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen in ```json ... ```), ohne Fließtext davor oder danach. Schema:
 {
   "run_summary": "Kurze 1-2 Satz Zusammenfassung der wichtigsten Erkenntnisse heute",
   "notify_required": false,
+  "markt_und_whale_hinweise": [
+    "Kurzer konkreter Hinweis zu Makro, Großaktionärs-Bewegung oder Krypto-Whale/ETF-Flow (max. 160 Zeichen)"
+  ],
+  "neue_chancen": [
+    {
+      "name": "Unternehmen / ETF",
+      "symbol": "optional Ticker",
+      "isin": "optional ISIN oder leer",
+      "thema": "z. B. Großaktionär / KI / Rohstoffe / Rebound",
+      "einordnung": "BEOBACHTEN | KAUF PRÜFEN",
+      "begruendung": "Knapper faktenbasierter Auslöser aus Tagesnews (max. 170 Zeichen)"
+    }
+  ],
   "verkaufen": [
     {"name": "...", "isin": "...", "handlung": "VERKAUFEN | TEILVERKAUFEN", "menge": 0, "limit_eur": 0.0, "wichtigkeit_prozent": 92, "begruendung": "..."}
   ],
@@ -432,6 +451,34 @@ def sanitize_ai_result(
 
     schluss = raw.get("schlussuebersicht") if isinstance(raw.get("schlussuebersicht"), dict) else {}
 
+    clean_hints: list[str] = []
+    for h in raw.get("markt_und_whale_hinweise") or []:
+        txt = str(h or "").strip()
+        if txt:
+            clean_hints.append(txt[:180])
+        if len(clean_hints) >= 5:
+            break
+
+    clean_chancen: list[dict[str, str]] = []
+    for ch in raw.get("neue_chancen") or []:
+        if not isinstance(ch, dict) or not ch.get("name"):
+            continue
+        ein = str(ch.get("einordnung") or "BEOBACHTEN").upper().strip()
+        if ein not in ("BEOBACHTEN", "KAUF PRÜFEN"):
+            ein = "BEOBACHTEN"
+        clean_chancen.append(
+            {
+                "name": str(ch["name"]).strip()[:60],
+                "symbol": str(ch.get("symbol") or "").strip()[:20],
+                "isin": str(ch.get("isin") or "").strip()[:24],
+                "thema": str(ch.get("thema") or "Tagesnews").strip()[:45],
+                "einordnung": ein,
+                "begruendung": str(ch.get("begruendung") or "").strip()[:200],
+            }
+        )
+        if len(clean_chancen) >= 3:
+            break
+
     return {
         "agent_version": AGENT_VERSION,
         "run_id": f"GEMINI-V1640-{mode.upper()}-{now_tag}",
@@ -440,6 +487,8 @@ def sanitize_ai_result(
         "notify_required": bool(raw.get("notify_required", False))
         or len(verkaufen) > 0
         or len(verified_kaufen) > 0,
+        "markt_und_whale_hinweise": clean_hints,
+        "neue_chancen": clean_chancen,
         "verkaufen": verkaufen,
         "kaufen": verified_kaufen,
         "schlussuebersicht": {
@@ -465,12 +514,27 @@ class GeminiInvestmentReviewer:
         self._session = session
 
     @staticmethod
+    def _compact_news(items: list[dict[str, str]]) -> list[dict[str, str]]:
+        """Entfernt Links für den KI-Prompt (spart Tokens, hält Antworten schnell)."""
+        out: list[dict[str, str]] = []
+        for it in items:
+            row = {"titel": it.get("titel", ""), "datum": it.get("datum", "")}
+            if it.get("quelle"):
+                row["quelle"] = it["quelle"]
+            if it.get("kategorie"):
+                row["typ"] = it["kategorie"]
+            out.append(row)
+        return out
+
+    @staticmethod
     def _build_user_prompt(
         coord_data: dict[str, Any],
         mode: str,
         news_map: dict[str, list[dict[str, str]]] | None = None,
+        market_intel: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, float | None]]:
         news_map = news_map or {}
+        market_intel = market_intel or coord_data.get("market_intel") or {}
         positions = [
             p for p in (coord_data.get("positions") or {}).values() if p.get("aktiv")
         ]
@@ -510,7 +574,7 @@ class GeminiInvestmentReviewer:
                 "restwert": p["restwertregel"],
             }
             if p["name"] in news_map:
-                item["news"] = news_map[p["name"]]
+                item["news"] = GeminiInvestmentReviewer._compact_news(news_map[p["name"]])
             pos_lines.append(item)
 
         wl_lines = []
@@ -534,31 +598,41 @@ class GeminiInvestmentReviewer:
                 "status": w["kategorie"],
             }
             if w["name"] in news_map:
-                w_item["news"] = news_map[w["name"]]
+                w_item["news"] = GeminiInvestmentReviewer._compact_news(news_map[w["name"]])
             wl_lines.append(w_item)
 
         mode_hint = (
             "MODUS: AUSFÜHRLICHER PRÜFLAUF V16.40. Nutze alle Live-/Schlusskurse (1T, 1M, Seit Kauf getrennt), "
-            "echte Netto-Verkaufserlöse, RSI14/EMA20/20T-Tief/Volatilität, Portfolio-Grenzen und aktuelle News (Chancen UND Risiken ausgewogen!). "
+            "echte Netto-Verkaufserlöse, RSI14/EMA20/20T-Tief/Volatilität, Portfolio-Grenzen, Makro-/Angst-Barometer, "
+            "globale Börsen-News, Großaktionärs-/Krypto-Whale-Signale und Titel-News (Chancen UND Risiken ausgewogen!). "
             "Bewerte für die max. 16 wichtigsten Positionen (`position_updates`) und alle aktiven Watchlist-Slots (`watchlist_updates`) "
             "sauber getrennt: `handlung`, `strategie`, `koenigs_score` (nur Aktien), `kernscore_80` (0–80, nur Aktien), "
             "`datenabdeckung_prozent`, `smart_money_hinweis`, sowie bei Kauf-/Prüfkandidaten `einstieg_eur`, `stop_eur`, "
-            "3 Kursziele (`ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`) und `gueltig_bis`."
+            "3 Kursziele (`ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`) und `gueltig_bis`. "
+            "Liefere außerdem `markt_und_whale_hinweise` und bis zu 3 `neue_chancen` aus aktuellen Tages-/Whale-News."
             if mode == "full"
             else "MODUS: SCHLANKER FRÜHWARNLAUF V16.40. Prüfe 1T-/1M-Veränderungen, Seit-Kauf-Bilanz, echte Netto-Erlöse, "
-            "Portfolio-Grenzen und aktuelle News ausgewogen auf Chancen wie Risiken. Aktualisiere in `position_updates` / "
-            "`watchlist_updates` vor allem priorisierte oder neu geänderte Titel inkl. V16.40-Scores, Datenabdeckung & CRV-Stresstest."
+            "Portfolio-Grenzen, Makro-Barometer, globale Markt-News sowie Großaktionärs-/Krypto-Whale-Signale ausgewogen auf Chancen wie Risiken. "
+            "Aktualisiere in `position_updates` / `watchlist_updates` priorisierte oder neu geänderte Titel inkl. V16.40-Scores, Datenabdeckung & CRV-Stresstest "
+            "und fasse zentrale Makro-/Whale-Signale in `markt_und_whale_hinweise` sowie neue Ideen in `neue_chancen` zusammen."
         )
 
-        snapshot = {
+        snapshot: dict[str, Any] = {
             "agent_version": AGENT_VERSION,
             "zeitpunkt_utc": datetime.now(timezone.utc).isoformat(),
             "depot_summen": coord_data.get("depot", {}),
             "portfolio_limits": coord_data.get("portfolio_limits", {}),
+            "makro_barometer": market_intel.get("makro") or {},
+            "markt_news": GeminiInvestmentReviewer._compact_news(
+                (market_intel.get("markt_news") or [])[:12]
+            ),
+            "grossaktionaere_und_whales": GeminiInvestmentReviewer._compact_news(
+                (market_intel.get("grossaktionaere_whales") or [])[:12]
+            ),
             "positionen": pos_lines,
             "watchlist_slots": wl_lines,
         }
-        prompt = f"{mode_hint}\n\nAKTUELLE MARKTDATEN, GRENZEN & NEWS AUS HOME ASSISTANT:\n{json.dumps(snapshot, ensure_ascii=False)}"
+        prompt = f"{mode_hint}\n\nAKTUELLE MARKTDATEN, MAKRO, GROSSAKTIONÄRE, WHALES & NEWS AUS HOME ASSISTANT:\n{json.dumps(snapshot, ensure_ascii=False)}"
         return prompt, support_by_name
 
     async def run_review(
@@ -570,6 +644,7 @@ class GeminiInvestmentReviewer:
         coord_data: dict[str, Any],
         mode: str = "slim",
         news_map: dict[str, list[dict[str, str]]] | None = None,
+        market_intel: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], int]:
         """Ruft die Gemini REST-API auf (inkl. Auto-Retry bei kurzzeitigen 503-Spitzen)."""
         if not api_key or not api_key.strip():
@@ -577,7 +652,9 @@ class GeminiInvestmentReviewer:
 
         model_name = (model or DEFAULT_GEMINI_MODEL).strip()
         url = GEMINI_API_URL.format(model=model_name)
-        user_prompt, support_by_name = self._build_user_prompt(coord_data, mode, news_map=news_map)
+        user_prompt, support_by_name = self._build_user_prompt(
+            coord_data, mode, news_map=news_map, market_intel=market_intel
+        )
 
         gen_cfg: dict[str, Any] = {
             "maxOutputTokens": 12288,

@@ -45,6 +45,7 @@ async def async_setup_entry(
         InvestmentDepotTotalSensor(coordinator, entry.entry_id, "bison_eur", "Depot BISON", "mdi:bitcoin"),
         InvestmentWatchlistOverviewSensor(coordinator, entry.entry_id),
         InvestmentAIStatusSensor(coordinator, entry.entry_id),
+        InvestmentMarketIntelSensor(coordinator, entry.entry_id),
     ]
     async_add_entities(static_entities)
 
@@ -512,4 +513,40 @@ class InvestmentAIStatusSensor(CoordinatorEntity[InvestmentAgentCoordinator], Se
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return dict(self.coordinator.ai_status or {})
+
+
+class InvestmentMarketIntelSensor(CoordinatorEntity[InvestmentAgentCoordinator], SensorEntity):
+    """Liefert Makro-Barometer, globale Börsen-News, Großaktionärs-/Krypto-Whale-Signale & KI-Ideen."""
+
+    _attr_icon = "mdi:newspaper-variant-outline"
+
+    def __init__(self, coordinator: InvestmentAgentCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry_id}_markt_news"
+        self._attr_name = "Investment-Agent Markt & News"
+        self.entity_id = "sensor.investment_agent_markt_news"
+
+    @property
+    def native_value(self) -> str:
+        d = self.coordinator.data or {}
+        intel = d.get("market_intel") or {}
+        n_news = len(intel.get("markt_news") or [])
+        n_whales = len(intel.get("grossaktionaere_whales") or [])
+        vix = ((intel.get("makro") or {}).get("vix") or {}).get("wert")
+        vix_txt = f" · VIX {vix}" if vix is not None else ""
+        return f"{n_news} News · {n_whales} Whales{vix_txt}"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        d = self.coordinator.data or {}
+        intel = d.get("market_intel") or {}
+        return {
+            "updated_at": intel.get("updated_at") or d.get("updated_at"),
+            "makro": intel.get("makro") or {},
+            "markt_news": (intel.get("markt_news") or [])[:12],
+            "grossaktionaere_whales": (intel.get("grossaktionaere_whales") or [])[:12],
+            "ki_markt_whale_hinweise": (d.get("ki_markt_whale_hinweise") or [])[:5],
+            "ki_neue_chancen": (d.get("ki_neue_chancen") or [])[:3],
+        }
+
 
