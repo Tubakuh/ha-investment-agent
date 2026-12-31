@@ -274,7 +274,7 @@ class LocalInvestmentStorage:
         return entry
 
     def update_signals(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Speichert neue V16.38-Signale (z. B. via Nabu-Casa-Webhook) und synchronisiert Status."""
+        """Speichert neue V16.40-Signale (Gemini / Webhook) und synchronisiert Status."""
         current = self.load_signals()
         merged = {**current, **payload}
         merged["empfangen_am"] = datetime.now(timezone.utc).isoformat()
@@ -290,9 +290,14 @@ class LocalInvestmentStorage:
                 if upd:
                     for key in (
                         "kategorie",
+                        "handlung",
                         "aktion_label",
                         "begruendung",
                         "koenigs_score",
+                        "kernscore_80",
+                        "kernscore_100",
+                        "datenabdeckung_prozent",
+                        "smart_money_hinweis",
                         "restwertregel",
                         "wichtigkeit_prozent",
                     ):
@@ -307,14 +312,39 @@ class LocalInvestmentStorage:
             for slot in wl.get("slots", []):
                 upd = wl_updates.get(slot.get("name")) or wl_updates.get(slot.get("slug"))
                 if upd:
-                    for key in ("kategorie", "wichtigkeit_prozent", "begruendung", "bedingung"):
+                    for key in (
+                        "kategorie",
+                        "handlung",
+                        "strategie",
+                        "wichtigkeit_prozent",
+                        "koenigs_score",
+                        "kernscore_80",
+                        "kernscore_100",
+                        "datenabdeckung_prozent",
+                        "smart_money_hinweis",
+                        "einstieg_eur",
+                        "stop_eur",
+                        "ziel_konservativ_eur",
+                        "ziel_realistisch_eur",
+                        "ziel_optimistisch_eur",
+                        "crv_konservativ",
+                        "crv_realistisch",
+                        "crv_optimistisch",
+                        "sizing",
+                        "gueltig_bis",
+                        "begruendung",
+                        "bedingung",
+                    ):
                         if key in upd:
                             slot[key] = upd[key]
             self._write_json(self.watchlist_path, wl)
 
+        vk_names = [str(x.get("name")) for x in (merged.get("verkaufen") or []) if isinstance(x, dict)]
+        kf_names = [str(x.get("name")) for x in (merged.get("kaufen") or []) if isinstance(x, dict)]
         self.append_journal(
-            status=f"SIGNALS_UPDATE {merged.get('run_id', '')}",
-            orders=f"Verkaufen={len(merged.get('verkaufen', []))}, Kaufen={len(merged.get('kaufen', []))}",
+            status=f"SIGNALS_UPDATE {merged.get('agent_version', 'V16.40')} {merged.get('run_id', '')}",
+            orders=f"Verkaufen={vk_names or 0}, Kaufen={kf_names or 0}",
+            screening=str(merged.get("run_summary") or "")[:180],
             quelle=f"Gemini / Webhook ({merged.get('model', 'update_signals')})",
         )
         return merged

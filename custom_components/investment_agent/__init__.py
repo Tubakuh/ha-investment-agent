@@ -67,7 +67,16 @@ SET_POSITION_SCHEMA = vol.Schema(
         vol.Optional("anlageklasse", default="Aktie"): vol.In(["Aktie", "ETF", "Krypto"]),
         vol.Optional("einstand_eur"): vol.Coerce(float),
         vol.Optional("kategorie"): vol.In(
-            ["VERKAUFEN", "KAUFEN", "VERKAUF_PRUEFEN", "RISIKO_HALTEN", "RESTWERT_HALTEN", "HALTEN"]
+            [
+                "VERKAUFEN",
+                "TEILVERKAUFEN",
+                "KAUFEN",
+                "NACHKAUFEN",
+                "VERKAUF_PRUEFEN",
+                "RISIKO_HALTEN",
+                "RESTWERT_HALTEN",
+                "HALTEN",
+            ]
         ),
         vol.Optional("aktion_label"): cv.string,
         vol.Optional("restwertregel"): cv.boolean,
@@ -82,7 +91,7 @@ SET_WATCHLIST_SCHEMA = vol.Schema(
         vol.Optional("symbol", default=""): cv.string,
         vol.Optional("isin", default="ISIN nicht bestätigt"): cv.string,
         vol.Optional("kategorie", default="BEOBACHTEN"): vol.In(
-            ["KAUFEN", "KAUF_PRUEFEN", "BEOBACHTEN", "FREI"]
+            ["KAUFEN", "LIMIT_KAUF", "KAUF_PRUEFEN", "ABWARTEN", "BEOBACHTEN", "FREI"]
         ),
         vol.Optional("begruendung", default=""): cv.string,
         vol.Optional("bedingung", default=""): cv.string,

@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.5.2";
+const CARD_VERSION = "v1.6.0";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -428,8 +428,15 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     switch (cat) {
       case "VERKAUFEN":
         return { label: "VERKAUFEN", cls: "b-red" };
+      case "TEILVERKAUFEN":
+        return { label: "TEILVERKAUF", cls: "b-amber" };
       case "KAUFEN":
         return { label: "KAUFEN", cls: "b-green" };
+      case "LIMIT_KAUF":
+      case "LIMIT-KAUF":
+        return { label: "LIMIT-KAUF", cls: "b-green" };
+      case "NACHKAUFEN":
+        return { label: "NACHKAUFEN", cls: "b-green" };
       case "VERKAUF_PRUEFEN":
         return { label: "Verkauf prüfen", cls: "b-amber" };
       case "KAUF_PRUEFEN":
@@ -438,11 +445,60 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         return { label: "Risiko-Halten", cls: "b-amber" };
       case "RESTWERT_HALTEN":
         return { label: "Restwertregel", cls: "b-muted" };
+      case "ABWARTEN":
+        return { label: "Abwarten", cls: "b-muted" };
       case "BEOBACHTEN":
         return { label: "Beobachten", cls: "b-muted" };
       default:
         return { label: "Halten", cls: "b-muted" };
     }
+  }
+
+  _renderV1640Chips(item) {
+    const chips = [];
+    if (item.strategie) {
+      chips.push(`<span class="v40-chip v40-strat">${item.strategie}</span>`);
+    }
+    if (item.koenigs_score !== null && item.koenigs_score !== undefined) {
+      chips.push(`<span class="v40-chip" title="Unternehmensqualität (Königsanalyse 0–100)">Qualität <strong>${item.koenigs_score}</strong>/100</span>`);
+    }
+    if (item.kernscore_80 !== null && item.kernscore_80 !== undefined) {
+      const norm = item.kernscore_100 ?? Math.round((Number(item.kernscore_80) / 80) * 100);
+      chips.push(`<span class="v40-chip" title="80er-Kernscore (auf 100 normiert)">Kern <strong>${item.kernscore_80}/80</strong> (${norm})</span>`);
+    }
+    if (item.datenabdeckung_prozent !== null && item.datenabdeckung_prozent !== undefined) {
+      chips.push(`<span class="v40-chip" title="Belastbarkeit / Datenabdeckung der Bewertung">Daten ${item.datenabdeckung_prozent} %</span>`);
+    }
+    const sz = item.sizing;
+    if (sz && sz.stueck > 0) {
+      chips.push(
+        `<span class="v40-chip" title="Dynamische ING-Positionsgröße nach V16.40">ING: <strong>${sz.stueck} Stk.</strong> (${this._fmtEur(sz.kurswert_eur, 0)} · ${Number(sz.roundtrip_kosten_prozent || 0).toFixed(1)} % Geb.)</span>`
+      );
+    }
+    if (item.stop_eur && item.ziel_realistisch_eur) {
+      chips.push(
+        `<span class="v40-chip">Stopp ${this._fmtEur(item.stop_eur)} → Ziel ${this._fmtEur(item.ziel_realistisch_eur)}</span>`
+      );
+    }
+    if (item.crv_realistisch !== null && item.crv_realistisch !== undefined) {
+      const crvParts = [
+        item.crv_konservativ != null ? Number(item.crv_konservativ).toFixed(1) : null,
+        `<strong>${Number(item.crv_realistisch).toFixed(2)}:1</strong>`,
+        item.crv_optimistisch != null ? Number(item.crv_optimistisch).toFixed(1) : null,
+      ].filter(Boolean);
+      const crvCls = Number(item.crv_realistisch) >= 2.0 ? "v40-crv-ok" : "v40-crv-low";
+      chips.push(
+        `<span class="v40-chip ${crvCls}" title="CRV-Stresstest (Konservativ / Realistisch / Optimistisch inkl. 0,5 % Spread-Reserve)">CRV ${crvParts.join(" / ")}</span>`
+      );
+    }
+    if (item.gueltig_bis) {
+      chips.push(`<span class="v40-chip">Gültig bis ${item.gueltig_bis}</span>`);
+    }
+    let html = chips.length ? `<div class="v40-chips">${chips.join("")}</div>` : "";
+    if (item.smart_money_hinweis) {
+      html += `<div class="v40-sm">Smart Money: ${item.smart_money_hinweis}</div>`;
+    }
+    return html;
   }
 
   _isinBtn(isin) {
@@ -501,9 +557,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
     vk.forEach((i) =>
       items.push({
+        ...i,
         side: "SELL",
         order: true,
-        badge: "VERKAUFEN (ORDER)",
+        badge: i.handlung === "TEILVERKAUFEN" ? "TEILVERKAUF (ORDER)" : "VERKAUFEN (ORDER)",
         badgeCls: "b-red",
         barColor: "#ef4444",
         accentCls: "accent-red",
@@ -513,15 +570,16 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         entityId: `sensor.inv_wert_${this._slug(i.name)}`,
         rightTop: i.limit_eur ? `Limit ${this._fmtEur(i.limit_eur)}` : this._fmtEur(i.wert_eur),
         rightSub: i.menge ? `${i.menge} Stk.` : "Freigegeben",
-        text: i.begruendung || "Freigegebene Verkaufsempfehlung nach V16.38.",
+        text: i.begruendung || "Freigegebene Verkaufsempfehlung nach V16.40.",
       })
     );
 
     kf.forEach((i) =>
       items.push({
+        ...i,
         side: "BUY",
         order: true,
-        badge: "KAUFEN (ORDER)",
+        badge: i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF (V16.40)" : i.handlung === "NACHKAUFEN" ? "NACHKAUF (V16.40)" : "KAUFEN (V16.40)",
         badgeCls: "b-green",
         barColor: "#22c55e",
         accentCls: "accent-green",
@@ -529,9 +587,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         name: i.name,
         isin: i.isin,
         entityId: `sensor.inv_watch_${this._slug(i.name)}`,
-        rightTop: i.limit_eur ? `Limit ${this._fmtEur(i.limit_eur)}` : this._fmtEur(i.kurs_eur),
-        rightSub: i.menge ? `${i.menge} Stk.` : "Freigegeben",
-        text: i.begruendung || "Freigegebene Kaufempfehlung nach V16.38.",
+        rightTop: i.limit_eur || i.einstieg_eur ? `Limit ${this._fmtEur(i.limit_eur || i.einstieg_eur)}` : this._fmtEur(i.kurs_eur),
+        rightSub: i.menge ? `${i.menge} Stk. (ING)` : "Freigegeben",
+        text: i.begruendung || "Verifizierte Kaufempfehlung nach V16.40.",
       })
     );
 
@@ -541,9 +599,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         ? Math.min(88, 64 + Math.min(18, Math.round(anteil * 1.6)))
         : Math.min(60, Math.max(38, 44 + Math.round(anteil * 8)));
       items.push({
+        ...i,
         side: "SELL",
         order: false,
-        badge: i.aktion_label || "Verkauf prüfen",
+        badge: i.aktion_label || (i.handlung === "TEILVERKAUFEN" ? "Teilverkauf prüfen" : "Verkauf prüfen"),
         badgeCls: "b-amber",
         barColor: "#f59e0b",
         accentCls: "accent-amber",
@@ -560,24 +619,26 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
     kp.forEach((i, idx) =>
       items.push({
+        ...i,
         side: "BUY",
         order: false,
-        badge: "Kauf prüfen",
-        badgeCls: "b-blue",
-        barColor: "#3b82f6",
-        accentCls: "accent-blue",
+        badge: i.kategorie === "LIMIT_KAUF" || i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF prüfen" : "Kauf prüfen",
+        badgeCls: i.kategorie === "LIMIT_KAUF" ? "b-green" : "b-blue",
+        barColor: i.kategorie === "LIMIT_KAUF" ? "#22c55e" : "#3b82f6",
+        accentCls: i.kategorie === "LIMIT_KAUF" ? "accent-green" : "accent-blue",
         wichtigkeit: Number(i.wichtigkeit_prozent ?? Math.max(54, 74 - idx * 6)),
         name: i.name,
         isin: i.isin,
         entityId: `sensor.inv_watch_${this._slug(i.name)}`,
-        rightTop: this._fmtEur(i.kurs_eur),
-        rightSub: "Kandidat",
-        text: i.bedingung || i.begruendung || "Bodenbildung & V16.38-Prüfung abwarten.",
+        rightTop: i.einstieg_eur ? `Limit ${this._fmtEur(i.einstieg_eur)}` : this._fmtEur(i.kurs_eur),
+        rightSub: i.sizing?.stueck ? `${i.sizing.stueck} Stk. (${this._fmtEur(i.sizing.kurswert_eur, 0)})` : "Kandidat",
+        text: i.bedingung || i.begruendung || "Bodenbildung & V16.40-Prüfung abwarten.",
       })
     );
 
     wn.forEach((i) =>
       items.push({
+        ...i,
         side: "RISK",
         order: false,
         badge: i.aktion_label || "Risiko / Restwert",
@@ -643,7 +704,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const summaryBanner =
       vk.length > 0 || kf.length > 0
         ? `<div class="summary-banner summary-active">
-             <strong>Handlungsbedarf aktiv:</strong> ${vk.length} freigegebene Verkaufsorder · ${kf.length} freigegebene Kauforder – bitte Details unten prüfen (keine automatische Order).
+             <strong>V16.40 Handlungsbedarf aktiv:</strong> ${vk.length} Verkaufs-Signal(e) · ${kf.length} verifiziertes Kauf-/Limit-Signal(e) – bitte Broker-Kurs & Details unten prüfen (keine automatische Order).
            </div>`
         : `<div class="summary-banner">
              <strong>Zusammenfassung:</strong> Aktuell <strong>0 freigegebene Sofort-Orders</strong> (weder sofort verkaufen noch sofort kaufen). Unten stehen alle <strong>${vp.length} Verkaufs- & ${kp.length} Kaufprüfungen</strong> sortiert nach <strong>Handlungs-Priorität (%)</strong>.
@@ -669,6 +730,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 <span class="badge ${r.badgeCls}">${r.badge}</span>
                 ${r.restwert ? `<span class="tag-soft">Restwertregel</span>` : ""}
               </div>
+              ${this._renderV1640Chips(r)}
               <div class="rank-reason">${r.text}</div>
             </div>
 
@@ -711,7 +773,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const kiBarHtml = kiHasKey
       ? `<div class="ki-bar" data-entity="sensor.investment_agent_ki_status">
            <div class="ki-left">
-             <strong>🤖 Gemini (${kiAttrs.model || "gemini-3.8-flash"}):</strong>
+             <strong>🤖 Gemini V16.40 (${kiAttrs.model || "gemini-3.8-flash"}):</strong>
              <span>${kiRunning ? (ki?.state || "Prüft gerade dein Depot …") : (kiAttrs.summary || `Status: ${ki?.state || "Bereit"}`)}</span>
              ${kiAttrs.last_error ? `<span class="neg"> · Fehler: ${kiAttrs.last_error}</span>` : ""}
            </div>
@@ -722,8 +784,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
          </div>`
       : `<div class="ki-bar ki-setup">
            <div class="ki-left">
-             <strong>🤖 Automatischer Gemini-Prüflauf bereit:</strong>
-             <span>Trage deinen Gemini API-Key beim Zahnrad (⚙️) unter <em>Einstellungen → Geräte & Dienste → Investment-Agent V16.38</em> ein.</span>
+             <strong>🤖 Automatischer Gemini-V16.40-Prüflauf bereit:</strong>
+             <span>Trage deinen Gemini API-Key beim Zahnrad (⚙️) unter <em>Einstellungen → Geräte & Dienste → Investment-Agent</em> ein.</span>
            </div>
          </div>`;
 
@@ -758,7 +820,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     return `
       <div class="hero">
         <div class="hero-main" data-entity="sensor.investment_agent_depot_gesamt" title="Klick für Gesamtdepot-Verlauf">
-          <div class="hero-kicker">INVESTMENT-AGENT V16.38 · DEPOTWERT & GESAMTBILANZ</div>
+          <div class="hero-kicker">INVESTMENT-AGENT V16.40 · ADAPTIVE RISIKO- & CHANCENANALYSE</div>
           <div class="hero-value">${this._fmtEur(depotTotal)}</div>
           ${balanceHtml}
           <div class="hero-split">
@@ -797,7 +859,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           </div>
           <div class="btn-row">
             <button class="ai-btn ${kiRunning ? "ai-running" : ""}" data-ai-run="1" ${!kiHasKey || kiRunning ? "disabled" : ""}>
-              ${kiRunning ? "🤖 Gemini prüft …" : "🤖 KI-Prüflauf (V16.38)"}
+              ${kiRunning ? "🤖 Gemini prüft …" : "🤖 KI-Prüflauf (V16.40)"}
             </button>
             ${chatBtnHtml}
             <button class="refresh-btn" data-refresh="1">${this._refreshing ? "↻ Aktualisiere …" : "↻ Kurse"}</button>
@@ -1110,10 +1172,11 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
               <span class="day-pill ${dayPillCls}" title="Veränderung zum letzten Handelstag (1T)">1T ${this._fmtPct(d)}</span>
             </div>
 
-            <div class="sc-chart chart-box-flat">
+            <div class="sc-chart">
               ${this._buildAreaChartSvg(ser, "w_" + (s.slug || s.slot), false)}
             </div>
 
+            ${this._renderV1640Chips(s)}
             ${s.bedingung ? `<div class="sc-note">${s.bedingung}</div>` : ""}
 
             <div class="sc-foot">
@@ -1321,7 +1384,21 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
         .rank-mid { min-width: 0; }
         .rank-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--primary-text-color); }
-        .rank-reason { font-size: 12px; color: var(--secondary-text-color); margin-top: 3px; line-height: 1.35; }
+        .v40-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+        .v40-chip {
+          font-size: 10.5px; line-height: 1.2; padding: 2px 6px; border-radius: 6px;
+          border: 1px solid var(--divider-color);
+          background: var(--card-background-color);
+          color: var(--secondary-text-color);
+          font-variant-numeric: tabular-nums;
+        }
+        .v40-chip strong { color: var(--primary-text-color); }
+        .v40-strat { border-color: rgba(59,130,246,0.4); color: #3b82f6; }
+        .v40-crv-ok { border-color: rgba(34,197,94,0.45); color: #22c55e; }
+        .v40-crv-ok strong { color: #22c55e; }
+        .v40-crv-low { border-color: rgba(245,158,11,0.45); color: #f59e0b; }
+        .v40-sm { font-size: 11px; color: var(--secondary-text-color); margin-top: 3px; font-style: italic; }
+        .rank-reason { font-size: 12px; color: var(--secondary-text-color); margin-top: 4px; line-height: 1.35; }
         .rank-right { text-align: right; white-space: nowrap; }
         .rank-val { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--primary-text-color); }
         .rank-sub { font-size: 11px; color: var(--secondary-text-color); }

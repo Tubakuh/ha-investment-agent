@@ -38,10 +38,21 @@ def compute_basic_technicals(series: list[float]) -> dict[str, float | int | Non
             rs = avg_gain / avg_loss
             rsi14 = round(100.0 - (100.0 / (1.0 + rs)), 2)
 
+    vola_tag_pct: float | None = None
+    if n >= 5:
+        pct_moves = [
+            abs((vals[i] - vals[i - 1]) / vals[i - 1]) * 100.0
+            for i in range(max(1, n - 14), n)
+            if vals[i - 1] > 0
+        ]
+        if pct_moves:
+            vola_tag_pct = round(sum(pct_moves) / len(pct_moves), 2)
+
     return {
         "punkte": n,
         "ema20": ema20,
         "rsi14": rsi14,
         "tief_20": tief_20,
         "hoch_20": hoch_20,
+        "vola_tag_pct": vola_tag_pct,
     }

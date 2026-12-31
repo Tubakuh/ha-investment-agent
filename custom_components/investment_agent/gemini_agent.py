@@ -1,8 +1,14 @@
-"""Eingebaute Gemini-KI-Engine für automatische & manuelle V16.38-Prüfläufe in Home Assistant.
+"""Eingebaute Gemini-KI-Engine für automatische & manuelle V16.40-Prüfläufe in Home Assistant.
 
-Verwendet ausschließlich `aiohttp` (keine externen Python-Pakete nötig).
-Der Gemini API-Key wird sicher über den `x-goog-api-key`-Header übergeben und
-niemals in Logs oder URLs geschrieben.
+V16.40 – Adaptive Risiko- und Chancenanalyse:
+- 7 klare Handlungen (KAUFEN, LIMIT-KAUF, NACHKAUFEN, ABWARTEN, HALTEN, TEILVERKAUFEN, VERKAUFEN)
+- 2 Anlagehorizonte (Kurzfristige Chance vs. Qualitäts-Rebound)
+- Getrennte Scores: Königsanalyse (Qualität 0–100), 80er-Kernscore (normiert 0–100),
+  separater Smart-Money-/Insider-Hinweis & Datenabdeckung (%)
+- 5 verbindliche Anti-Schönrechnerei-Kontrollregeln inkl. deterministischer Backend-Verifikation
+  (ING-Gebühren <= 4,0 %, dynamische Stückzahl bei 50/75 € Verlustlimit, 0,5 % Spread-Reserve,
+  3-Szenario-CRV-Stresstest, Widerstandsprüfung & Verbot künstlicher Limits unter Unterstützung)
+- Sämtliche V16.38-Schutzregeln (Restwertregel, BISON-Krypto, ETF, Einzelverkaufsprüfung) bleiben erhalten.
 """
 
 from __future__ import annotations
@@ -16,7 +22,8 @@ from typing import Any
 
 import aiohttp
 
-from .const import DEFAULT_GEMINI_MODEL
+from .const import AGENT_VERSION, DEFAULT_GEMINI_MODEL
+from .risk_engine import compute_dynamic_position_sizing
 from .technicals import compute_basic_technicals
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,38 +34,77 @@ GEMINI_API_URL = (
 
 VALID_POS_CATEGORIES = {
     "VERKAUFEN",
+    "TEILVERKAUFEN",
     "KAUFEN",
+    "NACHKAUFEN",
     "VERKAUF_PRUEFEN",
     "RISIKO_HALTEN",
     "RESTWERT_HALTEN",
     "HALTEN",
 }
-VALID_WL_CATEGORIES = {"KAUFEN", "KAUF_PRUEFEN", "BEOBACHTEN"}
+VALID_WL_CATEGORIES = {
+    "KAUFEN",
+    "LIMIT_KAUF",
+    "KAUF_PRUEFEN",
+    "ABWARTEN",
+    "BEOBACHTEN",
+}
+VALID_ACTIONS = {
+    "KAUFEN",
+    "LIMIT-KAUF",
+    "NACHKAUFEN",
+    "ABWARTEN",
+    "HALTEN",
+    "TEILVERKAUFEN",
+    "VERKAUFEN",
+}
 
-SYSTEM_PROMPT_V1638 = """Du bist der Investment-Agent V16.38 (Sprache: Deutsch, sachlich, präzise).
-Verbindliche Fachregeln:
-1. EINZELVERKAUFSPRÜFUNG VOR NEUKÄUFEN: Prüfe zuerst alle Bestände auf strukturelle Risiken (Insolvenz, Verwässerung, Bilanz-/Finanzierungsprobleme, Klumpenrisiko > 10 %, Technikverdrängung) vs. bloße vorübergehende Schwäche.
-2. AUSGEWOGENHEIT (CHANCEN & RISIKEN): Bewerte positive Unternehmensmeldungen (z. B. angehobene Umsatz-/Gewinnprognosen, Meilensteinzahlungen, starke Quartalszahlen, Partnerschaften) GENAUSO sorgfältig wie Risiken – niemals einseitig negativ urteilen.
-3. SAUBERE KENNZAHLENTRENNUNG: Verwechsle niemals `heute_pct` (1 Handelstag vs. Vortagesschluss), `monat_pct` (30 Tage) und `seit_kauf_pct` / `seit_kauf_eur` (Gewinn/Verlust seit Einstand). Beachte auch `markt_status` (Börse offen vs. Schlusskurs).
-4. RESTWERTREGEL & ECHTE GEBÜHREN: Keine pauschale Verkaufsempfehlung allein wegen historischer Verluste. Nutze zwingend die mitgelieferten echten Werte `verkauf_gebuehr_eur` und `netto_verkauf_eur` (ING Direkthandel: 4,90 € + 0,25 %, max. 69,90 €; BISON: kein Fixpreis, nur Spread ~1,25 % BTC/ETH bzw. ~1,75 % Altcoins). Behaupte NIEMALS, Gebühren würden den Erlös übersteigen, wenn `netto_verkauf_eur > 0` ist. Bei kleinem Restwert und geringem Portfoliorisiko bleibt spekulatives Halten (`RESTWERT_HALTEN`) zulässig, aber KEIN blindes Nachkaufen.
-5. KÖNIGSANALYSE-QUALITÄT (nur Aktien, 0–100, ab 70 Qualitätsaktie): Bewerte Geschäftsmodell, Nachfrage, Burggraben, Branche, Führung, Margen, Wachstum, Reinvestition, Cashflow und Eigenkapital; bei fehlenden Daten kein erfundener Score (null setzen). Für ETFs und Krypto keinen Aktien-Score erzwingen (null).
-6. STRENGE ORDER-DISZIPLIN: Keine automatischen Orders, keine Kaufkraftprüfung, keine erfundenen Kurse/ISINs. Setze Einträge in `verkaufen` oder `kaufen` NUR wenn die Indizien und Risikogates außergewöhnlich klar belegt sind; im Zweifel IMMER `VERKAUF_PRUEFEN` oder `KAUF_PRUEFEN`.
-7. PRIORITÄT IN PROZENT (`wichtigkeit_prozent`, 1–100 = Handlungs-Priorität, NICHT Gewinnwahrscheinlichkeit):
-   - 90–100: akute, dringende Verkaufs-/Kaufempfehlung
-   - 70–89: hohe Prüf-Priorität (z. B. Klumpenrisiko > 10 %, akute Finanzierung/Verwässerung, klares Rebound-Setup)
-   - 45–69: mittlere Prüf-Priorität / Restwert-Check / Risikobeobachtung
-   - 10–44: ruhiges Halten / Beobachtung
-8. RUHE-REGEL: `notify_required` NUR auf `true` setzen, wenn eine materiell NEUE kritische Warnung oder eine freigegebene Order vorliegt – bei ruhiger Lage `false`.
+SYSTEM_PROMPT_V1640 = """Du bist der Investment-Agent V16.40 – Adaptive Risiko- und Chancenanalyse (Sprache: Deutsch, sachlich, kritisch, keine Anlageberatung).
 
-ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen in ```json ... ```), ohne sonstigen Fließtext davor oder danach. Schema:
+VERBINDLICHE FACH- UND KONTROLLREGELN (V16.40 inkl. aller V16.38-Schutzregeln):
+1. EINZELVERKAUFSPRÜFUNG VOR NEUKÄUFEN: Prüfe zuerst alle bestehenden Positionen auf strukturelle Risiken (Insolvenz, Verwässerung, Bilanz-/Finanzierungsprobleme, Margeneinbruch, Technologieverdrängung, Klumpenrisiko > 10 %) vs. bloße vorübergehende Schwäche.
+2. AUSGEWOGENHEIT (CHANCEN & RISIKEN): Bewerte positive Katalysatoren (Prognoseanhebungen, Meilensteinzahlungen, starke Quartalszahlen, Partnerschaften) GENAUSO sorgfältig wie Risiken – niemals einseitig negativ urteilen.
+3. SAUBERE KENNZAHLENTRENNUNG: Verwechsle niemals `heute_pct` (1 Handelstag vs. Vortagesschluss), `monat_pct` (30 Tage) und `seit_kauf_pct` / `seit_kauf_eur` (Gewinn/Verlust seit Einstand). Beachte `markt_status` (Börse offen vs. Schlusskurs).
+4. ZWEI GETRENNTE STRATEGIEN (bei jeder Kauf-/Beobachtungsidee angeben):
+   - `Kurzfristige Chance` (Tage–Wochen): Unternehmensqualität als Sicherheitsfilter, Fokus auf News, Katalysator & Charttechnik.
+   - `Qualitäts-Rebound` (Wochen–Monate): hohe Unternehmensqualität, klare Unterbewertung/Sicherheitsmarge & mittel-/langfristiger Erholungsauslöser.
+5. GETRENNTE SCORES (NIEMALS vermischen, fehlende Daten NICHT erfinden!):
+   - `koenigs_score` (0–100, nur Aktien; für ETFs & Krypto IMMER `null`): orientiert an Max Ottes 10 Qualitätskriterien. Reguläre Aktien-Kaufempfehlungen erfordern `>= 70`.
+   - `kernscore_80` (0–80, nur Aktien; für ETFs/Krypto `null`): Fundamentaldaten (20) + Katalysator (20) + Bewertung (15) + Zukunftsfähigkeit (15) + Charttechnik (10).
+   - `smart_money_hinweis`: separates Zusatzsignal (Smart Money / Insiderkäufe). Trenne strikt zwischen echten aktuellen Aktienkäufen, historischer Beteiligung und konzerninternen Umstrukturierungen!
+   - `datenabdeckung_prozent` (0–100): ehrliche Angabe, wie belastbar die verfügbaren Daten sind.
+6. DYNAMISCHE POSITIONSGRÖSSE, GEBÜHREN & 5 ANTI-SCHÖNRECHNEREI-REGELN:
+   - Standardinvestition bis 500 € (max. 50 € geplanter Verlust), Top-Chance bis 1.000 € (max. 75 € geplanter Verlust).
+   - ING Direkthandel: 4,90 € + 0,25 % je Order (max. 69,90 €). Roundtrip-Handelskostenquote darf MAXIMAL 4,0 % betragen (entspricht mind. 280 € Kurswert im ING-Direkthandel) PLUS 0,5 % Spread-/Slippage-Reserve.
+   - **CRV-STRESSTEST (Pflicht bei KAUFEN / LIMIT-KAUF / NACHKAUFEN):** Nenne immer `einstieg_eur`, `stop_eur` sowie 3 Kursziele: `ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`. Das **realistische** Netto-CRV (inkl. Gebühren & 0,5 % Spread-Reserve) muss `>= 2,0:1` (bei > 550 € Invest `>= 3,0:1`) sein! Nicht allein nach dem höchsten CRV urteilen, sondern Plausibilität & Widerstände prüfen.
+   - **WIDERSTANDSPRÜFUNG:** Erfordert ein Kursziel die Überwindung mehrerer starker Widerstände, muss dies ausdrücklich begründet sein – keine optimistischen Wunschziele als „realistisch“ tarnen!
+   - **KEINE KÜNSTLICHEN KAUFLIMITS:** Ein `LIMIT-KAUF` darf NICHT unterhalb einer wichtigen Unterstützung (z. B. 20T-/52W-Tief `tief_20`) gesetzt werden, nur um das CRV künstlich aufzubessern!
+   - **ZEITLICHE GÜLTIGKEIT:** Jedes Kauf-/Limit-Signal braucht `gueltig_bis` (z. B. JJJJ-MM-TT, 5–10 Handelstage).
+7. 7 KLARE HANDLUNGEN + SCHUTZREGELN:
+   - Positionen: `VERKAUFEN`, `TEILVERKAUFEN`, `HALTEN`, `NACHKAUFEN` (nur nach unabhängiger Qualitätsprüfung `>= 70`, intakter These & Einzelanteil < 10 % – NIEMALS blind in Verlust-Restwerte!).
+   - Watchlist: `KAUFEN`, `LIMIT-KAUF` (nur wenn alle Gates inkl. realistischem CRV & Unterstützung passen), `ABWARTEN` (konkreten Grund & Auslösebedingung nennen).
+   - **RESTWERTREGEL & ECHTE NETTOERLÖSE:** Nutze `verkauf_gebuehr_eur` und `netto_verkauf_eur` (ING 4,90 € + 0,25 %; BISON Spread ~1,25 % BTC/ETH bzw. ~1,75 % Altcoins). Behaupte NIEMALS, Gebühren würden den Erlös übersteigen, wenn `netto_verkauf_eur > 0` ist. Bei kleinem Restwert & geringem Portfoliorisiko bleibt `RESTWERT_HALTEN` zulässig.
+   - **KRYPTO (BISON) & ETF:** Eigenständig nach Trend, Volatilität, Portfolio-Kryptoquote (Limit <= 15 %) bzw. Kern-ETF-Rolle bewerten – keine Aktien-Scores erzwingen.
+   - **PRIORITÄT (`wichtigkeit_prozent`, 1–100 = Handlungs-Priorität, NICHT Gewinnwahrscheinlichkeit):** 90–100 akut, 70–89 hoch, 45–69 mittel, 10–44 ruhig.
+   - **RUHE-REGEL:** `notify_required` nur `true` bei materiell neuer kritischer Warnung oder vollständig verifizierter Order-Freigabe.
+
+ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen in ```json ... ```), ohne Fließtext davor oder danach. Schema:
 {
   "run_summary": "Kurze 1-2 Satz Zusammenfassung der wichtigsten Erkenntnisse heute",
   "notify_required": false,
   "verkaufen": [
-    {"name": "...", "isin": "...", "menge": 0, "limit_eur": 0.0, "wichtigkeit_prozent": 95, "begruendung": "..."}
+    {"name": "...", "isin": "...", "handlung": "VERKAUFEN | TEILVERKAUFEN", "menge": 0, "limit_eur": 0.0, "wichtigkeit_prozent": 92, "begruendung": "..."}
   ],
   "kaufen": [
-    {"name": "...", "isin": "...", "menge": 0, "limit_eur": 0.0, "wichtigkeit_prozent": 90, "begruendung": "..."}
+    {
+      "name": "...", "isin": "...", "handlung": "KAUFEN | LIMIT-KAUF | NACHKAUFEN",
+      "strategie": "Kurzfristige Chance | Qualitäts-Rebound",
+      "einstieg_eur": 0.0, "stop_eur": 0.0,
+      "ziel_konservativ_eur": 0.0, "ziel_realistisch_eur": 0.0, "ziel_optimistisch_eur": 0.0,
+      "max_invest_eur": 500, "gueltig_bis": "2027-01-15",
+      "koenigs_score": 80, "kernscore_80": 62, "datenabdeckung_prozent": 85,
+      "smart_money_hinweis": "...", "wichtigkeit_prozent": 88, "begruendung": "..."
+    }
   ],
   "schlussuebersicht": {
     "verkaufen_text": "...",
@@ -67,23 +113,42 @@ ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen i
   },
   "position_updates": {
     "<exakter Positionsname>": {
-      "kategorie": "VERKAUF_PRUEFEN | RISIKO_HALTEN | RESTWERT_HALTEN | HALTEN",
-      "aktion_label": "z. B. Teilverkauf prüfen / Halten / Restwert prüfen",
-      "wichtigkeit_prozent": 78,
-      "koenigs_score": 74,
-      "begruendung": "Knappe faktenbasierte Begründung (max. 180 Zeichen)"
+      "kategorie": "VERKAUF_PRUEFEN | TEILVERKAUFEN | RISIKO_HALTEN | RESTWERT_HALTEN | HALTEN | NACHKAUFEN",
+      "handlung": "HALTEN | TEILVERKAUFEN | VERKAUFEN | NACHKAUFEN | ABWARTEN",
+      "aktion_label": "z. B. Teilverkauf prüfen / Halten / Restwert halten",
+      "wichtigkeit_prozent": 74,
+      "koenigs_score": 76,
+      "kernscore_80": 58,
+      "datenabdeckung_prozent": 80,
+      "smart_money_hinweis": "optional kurz",
+      "begruendung": "Knappe faktenbasierte Begründung (max. 200 Zeichen)"
     }
   },
   "watchlist_updates": {
     "<exakter Watchlist-Name>": {
-      "kategorie": "KAUF_PRUEFEN | BEOBACHTEN",
-      "wichtigkeit_prozent": 72,
-      "begruendung": "Knappe Begründung (max. 160 Zeichen)",
-      "bedingung": "Konkrete Einstiegsbedingung (max. 120 Zeichen)"
+      "kategorie": "KAUFEN | LIMIT_KAUF | KAUF_PRUEFEN | ABWARTEN | BEOBACHTEN",
+      "handlung": "KAUFEN | LIMIT-KAUF | ABWARTEN",
+      "strategie": "Kurzfristige Chance | Qualitäts-Rebound",
+      "wichtigkeit_prozent": 76,
+      "koenigs_score": 79,
+      "kernscore_80": 60,
+      "datenabdeckung_prozent": 80,
+      "smart_money_hinweis": "optional kurz",
+      "einstieg_eur": 34.80,
+      "stop_eur": 31.80,
+      "ziel_konservativ_eur": 37.50,
+      "ziel_realistisch_eur": 42.00,
+      "ziel_optimistisch_eur": 45.00,
+      "gueltig_bis": "2027-01-15",
+      "begruendung": "Knappe Begründung inkl. Widerstands-Check (max. 200 Zeichen)",
+      "bedingung": "Konkrete Einstiegs- oder Abbruchbedingung (max. 160 Zeichen)"
     }
   }
 }
 """
+
+# Rückwärtskompatibler Alias
+SYSTEM_PROMPT_V1638 = SYSTEM_PROMPT_V1640
 
 
 def extract_json_object(text: str) -> dict[str, Any]:
@@ -91,7 +156,6 @@ def extract_json_object(text: str) -> dict[str, Any]:
     if not text or not text.strip():
         raise ValueError("Leere Antwort von Gemini")
 
-    # 1. Bevorzugt ```json ... ``` Block
     fenced = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S | re.I)
     for block in fenced:
         try:
@@ -101,14 +165,12 @@ def extract_json_object(text: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             continue
 
-    # 2. Direktes JSON
     stripped = text.strip()
     if stripped.startswith("{") and stripped.endswith("}"):
         obj = json.loads(stripped)
         if isinstance(obj, dict):
             return obj
 
-    # 3. Erstes äußeres {...} per Klammerzählung
     start = text.find("{")
     if start == -1:
         raise ValueError("Kein JSON-Objekt in der Gemini-Antwort gefunden")
@@ -133,18 +195,90 @@ def extract_json_object(text: str) -> dict[str, Any]:
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                candidate = text[start : idx + 1]
-                obj = json.loads(candidate)
+                obj = json.loads(text[start : idx + 1])
                 if isinstance(obj, dict):
                     return obj
                 break
-
     raise ValueError("JSON in Gemini-Antwort konnte nicht geparst werden")
 
 
-def sanitize_ai_result(raw: dict[str, Any], mode: str, model: str) -> dict[str, Any]:
-    """Validiert und normiert das Gemini-Ergebnis vor dem Speichern in Home Assistant."""
+# Rückwärtskompatibler Alias für Tests
+_extract_json = extract_json_object
+
+
+def _opt_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        f = float(val)
+        return round(f, 4) if f > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int_range(val: Any, lo: int, hi: int) -> int | None:
+    if val is None or val == "":
+        return None
+    try:
+        n = int(round(float(val)))
+        return n if lo <= n <= hi else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _attach_v1640_sizing(entry: dict[str, Any], raw: dict[str, Any], *, is_top: bool = False) -> dict[str, Any] | None:
+    """Verifiziert Einstieg/Stopp/3-Ziele deterministisch über die V16.40 Risk-Engine."""
+    einstieg = _opt_float(raw.get("einstieg_eur") or raw.get("limit_eur"))
+    stop = _opt_float(raw.get("stop_eur"))
+    zk = _opt_float(raw.get("ziel_konservativ_eur"))
+    zr = _opt_float(raw.get("ziel_realistisch_eur"))
+    zo = _opt_float(raw.get("ziel_optimistisch_eur"))
+
+    if einstieg is not None:
+        entry["einstieg_eur"] = round(einstieg, 2)
+    if stop is not None:
+        entry["stop_eur"] = round(stop, 2)
+    if zk is not None:
+        entry["ziel_konservativ_eur"] = round(zk, 2)
+    if zr is not None:
+        entry["ziel_realistisch_eur"] = round(zr, 2)
+    if zo is not None:
+        entry["ziel_optimistisch_eur"] = round(zo, 2)
+
+    if einstieg is None or stop is None or stop >= einstieg:
+        return None
+
+    max_inv = 1000.0 if is_top or float(raw.get("max_invest_eur") or 500) > 550 else 500.0
+    max_loss = 75.0 if max_inv > 550 else 50.0
+    sizing = compute_dynamic_position_sizing(
+        einstieg,
+        stop,
+        max_invest_eur=max_inv,
+        max_loss_eur=max_loss,
+        target_konservativ_eur=zk,
+        target_realistisch_eur=zr,
+        target_optimistisch_eur=zo,
+    )
+    entry["sizing"] = sizing
+    if sizing.get("crv_konservativ") is not None:
+        entry["crv_konservativ"] = sizing["crv_konservativ"]
+    if sizing.get("crv_realistisch") is not None:
+        entry["crv_realistisch"] = sizing["crv_realistisch"]
+    if sizing.get("crv_optimistisch") is not None:
+        entry["crv_optimistisch"] = sizing["crv_optimistisch"]
+    return sizing
+
+
+def sanitize_ai_result(
+    raw: dict[str, Any],
+    mode: str,
+    model: str,
+    *,
+    support_by_name: dict[str, float | None] | None = None,
+) -> dict[str, Any]:
+    """Validiert, normiert und verifiziert das Gemini-Ergebnis deterministisch nach V16.40."""
     now_tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    support_by_name = support_by_name or {}
 
     def _clamp_pct(val: Any, default: int) -> int:
         try:
@@ -160,17 +294,25 @@ def sanitize_ai_result(raw: dict[str, Any], mode: str, model: str) -> dict[str, 
         cat = str(upd.get("kategorie") or "").upper().strip()
         if cat in VALID_POS_CATEGORIES:
             entry["kategorie"] = cat
+        handlung = str(upd.get("handlung") or "").upper().strip()
+        if handlung in VALID_ACTIONS:
+            entry["handlung"] = handlung
         if upd.get("aktion_label"):
             entry["aktion_label"] = str(upd["aktion_label"])[:60]
         if upd.get("wichtigkeit_prozent") is not None:
             entry["wichtigkeit_prozent"] = _clamp_pct(upd["wichtigkeit_prozent"], 50)
-        if upd.get("koenigs_score") is not None:
-            try:
-                score = int(round(float(upd["koenigs_score"])))
-                if 0 <= score <= 100:
-                    entry["koenigs_score"] = score
-            except (TypeError, ValueError):
-                pass
+        ks = _opt_int_range(upd.get("koenigs_score"), 0, 100)
+        if ks is not None:
+            entry["koenigs_score"] = ks
+        k80 = _opt_int_range(upd.get("kernscore_80"), 0, 80)
+        if k80 is not None:
+            entry["kernscore_80"] = k80
+            entry["kernscore_100"] = int(round((k80 / 80.0) * 100.0))
+        cov = _opt_int_range(upd.get("datenabdeckung_prozent"), 0, 100)
+        if cov is not None:
+            entry["datenabdeckung_prozent"] = cov
+        if upd.get("smart_money_hinweis"):
+            entry["smart_money_hinweis"] = str(upd["smart_money_hinweis"])[:140]
         if upd.get("begruendung"):
             entry["begruendung"] = str(upd["begruendung"])[:240]
         if entry:
@@ -184,39 +326,132 @@ def sanitize_ai_result(raw: dict[str, Any], mode: str, model: str) -> dict[str, 
         cat = str(upd.get("kategorie") or "").upper().strip()
         if cat in VALID_WL_CATEGORIES:
             entry["kategorie"] = cat
+        handlung = str(upd.get("handlung") or "").upper().strip()
+        if handlung in VALID_ACTIONS:
+            entry["handlung"] = handlung
+        if upd.get("strategie"):
+            entry["strategie"] = str(upd["strategie"])[:40]
         if upd.get("wichtigkeit_prozent") is not None:
             entry["wichtigkeit_prozent"] = _clamp_pct(upd["wichtigkeit_prozent"], 50)
+        ks = _opt_int_range(upd.get("koenigs_score"), 0, 100)
+        if ks is not None:
+            entry["koenigs_score"] = ks
+        k80 = _opt_int_range(upd.get("kernscore_80"), 0, 80)
+        if k80 is not None:
+            entry["kernscore_80"] = k80
+            entry["kernscore_100"] = int(round((k80 / 80.0) * 100.0))
+        cov = _opt_int_range(upd.get("datenabdeckung_prozent"), 0, 100)
+        if cov is not None:
+            entry["datenabdeckung_prozent"] = cov
+        if upd.get("smart_money_hinweis"):
+            entry["smart_money_hinweis"] = str(upd["smart_money_hinweis"])[:140]
+        if upd.get("gueltig_bis"):
+            entry["gueltig_bis"] = str(upd["gueltig_bis"])[:20]
         if upd.get("begruendung"):
-            entry["begruendung"] = str(upd["begruendung"])[:220]
+            entry["begruendung"] = str(upd["begruendung"])[:240]
         if upd.get("bedingung"):
-            entry["bedingung"] = str(upd["bedingung"])[:160]
+            entry["bedingung"] = str(upd["bedingung"])[:180]
+
+        sizing = _attach_v1640_sizing(entry, upd)
+        # Anti-Schönrechnerei-Guardrail für Watchlist LIMIT_KAUF / KAUFEN
+        if entry.get("kategorie") in ("KAUFEN", "LIMIT_KAUF"):
+            tief_20 = support_by_name.get(str(name))
+            einstieg = entry.get("einstieg_eur")
+            if entry.get("kategorie") == "LIMIT_KAUF" and tief_20 and einstieg and einstieg < tief_20 * 0.995:
+                entry["kategorie"] = "KAUF_PRUEFEN"
+                entry["handlung"] = "ABWARTEN"
+                entry["begruendung"] = (
+                    f"[V16.40 Guardrail] Limit {einstieg:.2f} € unter 20T-Tief {tief_20:.2f} € -> erst Stabilisierung abwarten. "
+                    + str(entry.get("begruendung") or "")
+                )[:240]
+            elif sizing and not sizing.get("gueltig"):
+                entry["kategorie"] = "KAUF_PRUEFEN"
+                entry["handlung"] = "ABWARTEN"
+                entry["begruendung"] = (
+                    f"[V16.40 Gate] {sizing.get('hinweis')} " + str(entry.get("begruendung") or "")
+                )[:240]
+
         if entry:
             clean_wl_updates[str(name)] = entry
 
     verkaufen = [x for x in (raw.get("verkaufen") or []) if isinstance(x, dict) and x.get("name")]
-    kaufen = [x for x in (raw.get("kaufen") or []) if isinstance(x, dict) and x.get("name")]
+
+    # Deterministisches V16.40-Gate für freigegebene Kauf- / Limit-Kauf-Signale
+    verified_kaufen: list[dict[str, Any]] = []
+    for item in raw.get("kaufen") or []:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        k_entry = dict(item)
+        name_str = str(k_entry["name"])
+        ks = _opt_int_range(k_entry.get("koenigs_score"), 0, 100)
+        k80 = _opt_int_range(k_entry.get("kernscore_80"), 0, 80)
+        if ks is not None:
+            k_entry["koenigs_score"] = ks
+        if k80 is not None:
+            k_entry["kernscore_80"] = k80
+            k_entry["kernscore_100"] = int(round((k80 / 80.0) * 100.0))
+
+        sizing = _attach_v1640_sizing(k_entry, k_entry)
+        fail_reason: str | None = None
+        if ks is not None and ks < 70:
+            fail_reason = f"Qualitätsscore {ks}/100 < 70"
+        elif sizing is None:
+            fail_reason = "Fehlende/ungültige Einstiegs- & Stoppkurse für V16.40-CRV-Stresstest"
+        elif not sizing.get("gueltig"):
+            fail_reason = str(sizing.get("hinweis") or "V16.40 Risiko-/Gebührengate nicht erfüllt")
+        else:
+            tief_20 = support_by_name.get(name_str)
+            einstieg = k_entry.get("einstieg_eur")
+            if (
+                str(k_entry.get("handlung") or "").upper() == "LIMIT-KAUF"
+                and tief_20
+                and einstieg
+                and einstieg < tief_20 * 0.995
+            ):
+                fail_reason = f"Künstliches Limit {einstieg:.2f} € unter 20T-Unterstützung {tief_20:.2f} €"
+
+        if fail_reason:
+            # Automatisch auf KAUF_PRUEFEN zurückstufen statt ungeprüftes Kaufsignal
+            wl_entry = clean_wl_updates.setdefault(name_str, {})
+            wl_entry["kategorie"] = "KAUF_PRUEFEN"
+            wl_entry["handlung"] = "ABWARTEN"
+            wl_entry["wichtigkeit_prozent"] = _clamp_pct(k_entry.get("wichtigkeit_prozent"), 72)
+            wl_entry["begruendung"] = (
+                f"[V16.40 zurückgestuft: {fail_reason}] " + str(k_entry.get("begruendung") or "")
+            )[:240]
+            if sizing:
+                wl_entry["sizing"] = sizing
+                wl_entry["crv_realistisch"] = sizing.get("crv_realistisch")
+            continue
+
+        # Bestätigtes Signal mit exakt berechneter ING-Stückzahl anreichern
+        if sizing and sizing.get("stueck"):
+            k_entry["menge"] = sizing["stueck"]
+            k_entry["limit_eur"] = k_entry.get("einstieg_eur")
+        verified_kaufen.append(k_entry)
+
     schluss = raw.get("schlussuebersicht") if isinstance(raw.get("schlussuebersicht"), dict) else {}
 
     return {
-        "agent_version": "V16.38",
-        "run_id": f"GEMINI-{mode.upper()}-{now_tag}",
+        "agent_version": AGENT_VERSION,
+        "run_id": f"GEMINI-V1640-{mode.upper()}-{now_tag}",
         "model": model,
-        "run_summary": str(raw.get("run_summary") or "Gemini-Prüflauf abgeschlossen.")[:320],
+        "run_summary": str(raw.get("run_summary") or "Gemini V16.40 Prüflauf abgeschlossen.")[:340],
         "notify_required": bool(raw.get("notify_required", False))
         or len(verkaufen) > 0
-        or len(kaufen) > 0,
+        or len(verified_kaufen) > 0,
         "verkaufen": verkaufen,
-        "kaufen": kaufen,
+        "kaufen": verified_kaufen,
         "schlussuebersicht": {
             "verkaufen_text": str(
                 schluss.get("verkaufen_text") or "Keine freigegebene Verkaufsorder."
-            )[:220],
+            )[:240],
             "kaufen_text": str(
                 schluss.get("kaufen_text") or "Keine freigegebene Kauforder."
-            )[:220],
+            )[:240],
             "naechster_schritt": str(
                 schluss.get("naechster_schritt") or "Weiter beobachten."
-            )[:220],
+            )[:240],
         },
         "position_updates": clean_pos_updates,
         "watchlist_updates": clean_wl_updates,
@@ -224,7 +459,7 @@ def sanitize_ai_result(raw: dict[str, Any], mode: str, model: str) -> dict[str, 
 
 
 class GeminiInvestmentReviewer:
-    """Führt schlanke (V16.37) und ausführliche (V16.38) Prüfläufe über die Gemini REST-API aus."""
+    """Führt schlanke und ausführliche V16.40-Prüfläufe über die Gemini REST-API aus."""
 
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self._session = session
@@ -234,7 +469,7 @@ class GeminiInvestmentReviewer:
         coord_data: dict[str, Any],
         mode: str,
         news_map: dict[str, list[dict[str, str]]] | None = None,
-    ) -> str:
+    ) -> tuple[str, dict[str, float | None]]:
         news_map = news_map or {}
         positions = [
             p for p in (coord_data.get("positions") or {}).values() if p.get("aktiv")
@@ -244,9 +479,12 @@ class GeminiInvestmentReviewer:
             s for s in (coord_data.get("watchlist_slots") or []) if s.get("aktiv")
         ]
 
+        support_by_name: dict[str, float | None] = {}
+
         pos_lines = []
         for p in positions:
             tech = compute_basic_technicals(p.get("sparkline_30d") or [])
+            support_by_name[p["name"]] = tech.get("tief_20")
             item: dict[str, Any] = {
                 "name": p["name"],
                 "symbol": p["symbol"],
@@ -265,6 +503,9 @@ class GeminiInvestmentReviewer:
                 "markt_status": p.get("markt_status"),
                 "rsi14": tech["rsi14"],
                 "ema20": tech["ema20"],
+                "tief_20": tech["tief_20"],
+                "hoch_20": tech["hoch_20"],
+                "vola_tag_pct": tech["vola_tag_pct"],
                 "status": p["kategorie"],
                 "restwert": p["restwertregel"],
             }
@@ -275,6 +516,7 @@ class GeminiInvestmentReviewer:
         wl_lines = []
         for w in watchlist:
             tech = compute_basic_technicals(w.get("sparkline_30d") or [])
+            support_by_name[w["name"]] = tech.get("tief_20")
             w_item: dict[str, Any] = {
                 "slot": w["slot"],
                 "name": w["name"],
@@ -286,6 +528,9 @@ class GeminiInvestmentReviewer:
                 "markt_status": w.get("markt_status"),
                 "rsi14": tech["rsi14"],
                 "ema20": tech["ema20"],
+                "tief_20": tech["tief_20"],
+                "hoch_20": tech["hoch_20"],
+                "vola_tag_pct": tech["vola_tag_pct"],
                 "status": w["kategorie"],
             }
             if w["name"] in news_map:
@@ -293,24 +538,28 @@ class GeminiInvestmentReviewer:
             wl_lines.append(w_item)
 
         mode_hint = (
-            "MODUS: AUSFÜHRLICHER PRÜFLAUF V16.38. Nutze die mitgelieferten Kurse (1T, 1M, Seit Kauf getrennt), "
-            "echte Netto-Verkaufserlöse, RSI14/EMA20 und aktuellen News-Schlagzeilen (Chancen UND Risiken ausgewogen!). "
-            "Gib in `position_updates` mindestens alle Verkauf-prüfen-, Risiko-/Restwert- sowie auffälligen Titel "
-            "(max. 16 wichtigste Einträge, unauffällige Haltepositionen kompakt belassen) mit aktueller "
-            "`wichtigkeit_prozent` (1–100 = Priorität) und Königsanalyse-Score (nur Aktien) zurück, sowie alle aktiven Watchlist-Slots in `watchlist_updates`."
+            "MODUS: AUSFÜHRLICHER PRÜFLAUF V16.40. Nutze alle Live-/Schlusskurse (1T, 1M, Seit Kauf getrennt), "
+            "echte Netto-Verkaufserlöse, RSI14/EMA20/20T-Tief/Volatilität, Portfolio-Grenzen und aktuelle News (Chancen UND Risiken ausgewogen!). "
+            "Bewerte für die max. 16 wichtigsten Positionen (`position_updates`) und alle aktiven Watchlist-Slots (`watchlist_updates`) "
+            "sauber getrennt: `handlung`, `strategie`, `koenigs_score` (nur Aktien), `kernscore_80` (0–80, nur Aktien), "
+            "`datenabdeckung_prozent`, `smart_money_hinweis`, sowie bei Kauf-/Prüfkandidaten `einstieg_eur`, `stop_eur`, "
+            "3 Kursziele (`ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`) und `gueltig_bis`."
             if mode == "full"
-            else "MODUS: SCHLANKER FRÜHWARNLAUF V16.37. Prüfe 1T-/1M-Veränderungen, Seit-Kauf-Bilanz, echte Netto-Erlöse und "
-            "die aktuellen News ausgewogen auf neue Chancen (z. B. Prognoseanhebung, Meilensteine) wie Risiken. "
-            "Aktualisiere in `position_updates` / `watchlist_updates` vor allem priorisierte oder neu geänderte Titel."
+            else "MODUS: SCHLANKER FRÜHWARNLAUF V16.40. Prüfe 1T-/1M-Veränderungen, Seit-Kauf-Bilanz, echte Netto-Erlöse, "
+            "Portfolio-Grenzen und aktuelle News ausgewogen auf Chancen wie Risiken. Aktualisiere in `position_updates` / "
+            "`watchlist_updates` vor allem priorisierte oder neu geänderte Titel inkl. V16.40-Scores, Datenabdeckung & CRV-Stresstest."
         )
 
         snapshot = {
+            "agent_version": AGENT_VERSION,
             "zeitpunkt_utc": datetime.now(timezone.utc).isoformat(),
             "depot_summen": coord_data.get("depot", {}),
+            "portfolio_limits": coord_data.get("portfolio_limits", {}),
             "positionen": pos_lines,
             "watchlist_slots": wl_lines,
         }
-        return f"{mode_hint}\n\nAKTUELLE MARKTDATEN & NEWS AUS HOME ASSISTANT:\n{json.dumps(snapshot, ensure_ascii=False)}"
+        prompt = f"{mode_hint}\n\nAKTUELLE MARKTDATEN, GRENZEN & NEWS AUS HOME ASSISTANT:\n{json.dumps(snapshot, ensure_ascii=False)}"
+        return prompt, support_by_name
 
     async def run_review(
         self,
@@ -328,19 +577,18 @@ class GeminiInvestmentReviewer:
 
         model_name = (model or DEFAULT_GEMINI_MODEL).strip()
         url = GEMINI_API_URL.format(model=model_name)
-        user_prompt = self._build_user_prompt(coord_data, mode, news_map=news_map)
+        user_prompt, support_by_name = self._build_user_prompt(coord_data, mode, news_map=news_map)
 
         gen_cfg: dict[str, Any] = {
             "maxOutputTokens": 12288,
         }
-        # Bei Gemini 3.8 / 4 / Helium Denkaufwand sinnvoll begrenzen, damit kein Timeout entsteht
         if any(tag in model_name for tag in ("gemini-3", "gemini-4", "helium")):
             gen_cfg["thinkingConfig"] = {
                 "thinkingLevel": "low" if mode == "slim" else "medium"
             }
 
         body: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT_V1638}]},
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT_V1640}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": gen_cfg,
         }
@@ -389,7 +637,6 @@ class GeminiInvestmentReviewer:
 
         cand = candidates[0]
         parts = (cand.get("content") or {}).get("parts") or []
-        # Nur echte Antwort-Parts (keine thought-Parts) zusammenführen
         combined_text = "\n".join(
             str(p.get("text") or "")
             for p in parts
@@ -401,5 +648,10 @@ class GeminiInvestmentReviewer:
         sources_count = len(chunks)
 
         parsed = extract_json_object(combined_text)
-        sanitized = sanitize_ai_result(parsed, mode=mode, model=model_name)
+        sanitized = sanitize_ai_result(
+            parsed,
+            mode=mode,
+            model=model_name,
+            support_by_name=support_by_name,
+        )
         return sanitized, sources_count

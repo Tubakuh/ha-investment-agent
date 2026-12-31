@@ -1,8 +1,9 @@
-"""Konstanten für die Home-Assistant-Integration Investment-Agent V16.38."""
+"""Konstanten für die Home-Assistant-Integration Investment-Agent V16.40."""
 
 from __future__ import annotations
 
 DOMAIN = "investment_agent"
+AGENT_VERSION = "V16.40"
 PLATFORMS = ["sensor", "binary_sensor"]
 
 DATA_DIR_NAME = "investment_agent"

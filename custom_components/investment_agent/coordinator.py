@@ -12,6 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
+    AGENT_VERSION,
     AI_SCHEDULE_MANUAL,
     DEFAULT_GEMINI_MODEL,
     DOMAIN,
@@ -19,6 +20,7 @@ from .const import (
 from .gemini_agent import GeminiInvestmentReviewer
 from .market_data import MarketDataFetcher
 from .news_fetcher import FreeNewsFetcher
+from .risk_engine import compute_portfolio_limits, estimate_net_sell_eur
 from .storage import LocalInvestmentStorage
 
 _LOGGER = logging.getLogger(__name__)
@@ -230,19 +232,6 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         bison_einstand = 0.0
         bison_wert_mit_einstand = 0.0
 
-        def _estimate_net_sell(wert: float, plattform: str, symbol: str) -> tuple[float, float]:
-            """Berechnet realistische Verkaufsgebühr & Netto-Erlös (ING Direkthandel / BISON Spread)."""
-            if wert <= 0:
-                return 0.0, 0.0
-            if plattform == "BISON":
-                sym_u = (symbol or "").upper()
-                spread_rate = 0.0125 if sym_u.startswith(("BTC", "ETH")) else 0.0175
-                fee = round(wert * spread_rate, 2)
-                return fee, max(0.0, round(wert - fee, 2))
-            # ING Direkthandel: 4,90 EUR + 0,25 %, max. 69,90 EUR
-            fee = min(69.90, round(4.90 + 0.0025 * wert, 2))
-            return fee, max(0.0, round(wert - fee, 2))
-
         # 1. Alle Positionen (auch verkaufte mit aktiv=False, damit Sensoren sauber deaktivieren)
         for pos in all_positions:
             slug = pos["slug"]
@@ -307,7 +296,9 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             wert_eur = round(menge * kurs_eur, 2) if aktiv else 0.0
             plattform = pos.get("plattform", "ING")
-            verkauf_gebuehr_eur, netto_verkauf_eur = _estimate_net_sell(wert_eur, plattform, symbol) if aktiv else (0.0, 0.0)
+            verkauf_gebuehr_eur, netto_verkauf_eur = (
+                estimate_net_sell_eur(wert_eur, plattform, symbol) if aktiv else (0.0, 0.0)
+            )
 
             einstand = pos.get("einstand_eur")
             gewinn_eur = None
@@ -359,11 +350,16 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "markt_status": markt_status,
                 "depot_anteil_prozent": 0.0,  # wird unten berechnet
                 "kategorie": pos.get("kategorie", "HALTEN"),
+                "handlung": pos.get("handlung"),
                 "prioritaet": int(pos.get("prioritaet", 50)),
                 "wichtigkeit_prozent": pos.get("wichtigkeit_prozent"),
                 "aktion_label": pos.get("aktion_label", "Halten"),
                 "restwertregel": bool(pos.get("restwertregel", False)),
                 "koenigs_score": pos.get("koenigs_score"),
+                "kernscore_80": pos.get("kernscore_80"),
+                "kernscore_100": pos.get("kernscore_100"),
+                "datenabdeckung_prozent": pos.get("datenabdeckung_prozent"),
+                "smart_money_hinweis": pos.get("smart_money_hinweis"),
                 "begruendung": pos.get("begruendung", ""),
                 "quelle": quelle,
                 "kurszeit": kurszeit,
@@ -426,6 +422,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if item["aktiv"] and total_eur > 0:
                 item["depot_anteil_prozent"] = round((item["wert_eur"] / total_eur) * 100.0, 2)
 
+        portfolio_limits = compute_portfolio_limits(enriched_positions, total_eur, bison_eur)
+
         # 2. 10 rotierende Watchlist-Slots anreichern
         enriched_slots: list[dict[str, Any]] = []
         watchlist_by_slug: dict[str, dict[str, Any]] = {}
@@ -442,7 +440,24 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "symbol": symbol,
                 "isin": slot.get("isin", "ISIN nicht bestätigt"),
                 "kategorie": slot.get("kategorie", "FREI" if not aktiv else "BEOBACHTEN"),
+                "handlung": slot.get("handlung"),
+                "strategie": slot.get("strategie"),
                 "wichtigkeit_prozent": slot.get("wichtigkeit_prozent"),
+                "koenigs_score": slot.get("koenigs_score"),
+                "kernscore_80": slot.get("kernscore_80"),
+                "kernscore_100": slot.get("kernscore_100"),
+                "datenabdeckung_prozent": slot.get("datenabdeckung_prozent"),
+                "smart_money_hinweis": slot.get("smart_money_hinweis"),
+                "einstieg_eur": slot.get("einstieg_eur"),
+                "stop_eur": slot.get("stop_eur"),
+                "ziel_konservativ_eur": slot.get("ziel_konservativ_eur"),
+                "ziel_realistisch_eur": slot.get("ziel_realistisch_eur"),
+                "ziel_optimistisch_eur": slot.get("ziel_optimistisch_eur"),
+                "crv_konservativ": slot.get("crv_konservativ"),
+                "crv_realistisch": slot.get("crv_realistisch"),
+                "crv_optimistisch": slot.get("crv_optimistisch"),
+                "sizing": slot.get("sizing"),
+                "gueltig_bis": slot.get("gueltig_bis"),
                 "begruendung": slot.get("begruendung", ""),
                 "bedingung": slot.get("bedingung", ""),
                 "kurs_eur": round(float(quote["kurs_eur"]), 4) if quote and quote.get("kurs_eur") else slot.get("kurs_eur_referenz"),
@@ -464,7 +479,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if aktiv and slug:
                 watchlist_by_slug[slug] = entry
 
-        # 3. Handlungsbedarf V16.38 + Wichtigkeits-Score (%) berechnen
+        # 3. Handlungsbedarf V16.40 + Prioritäts-Score (%) berechnen
         def _calc_sell_review_importance(p: dict[str, Any]) -> int:
             if isinstance(p.get("wichtigkeit_prozent"), (int, float)):
                 return max(1, min(100, int(round(p["wichtigkeit_prozent"]))))
@@ -472,10 +487,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             restwert = bool(p.get("restwertregel"))
             day = abs(float(p.get("tagesaenderung_prozent") or 0.0))
             if not restwert:
-                # Substanzielle Position / Klumpenrisiko
                 base = 64 + min(18, int(anteil * 1.6)) + (4 if day >= 5 else 0)
                 return min(88, base)
-            # Restwert-Mikrocap (geringeres absolutes Portfoliorisiko nach V16.37 Restwertregel)
             return min(62, max(38, 44 + int(anteil * 8) + (5 if day >= 10 else 0)))
 
         def _calc_buy_review_importance(s: dict[str, Any], idx: int) -> int:
@@ -492,18 +505,24 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "isin": p["isin"],
                     "wert_eur": p["wert_eur"],
                     "depot_anteil_prozent": p["depot_anteil_prozent"],
+                    "handlung": p.get("handlung"),
                     "aktion_label": p["aktion_label"],
                     "restwertregel": p["restwertregel"],
+                    "koenigs_score": p.get("koenigs_score"),
+                    "kernscore_80": p.get("kernscore_80"),
+                    "datenabdeckung_prozent": p.get("datenabdeckung_prozent"),
                     "wichtigkeit_prozent": _calc_sell_review_importance(p),
                     "begruendung": p["begruendung"],
                 }
                 for p in enriched_positions.values()
-                if p["aktiv"] and p["kategorie"] == "VERKAUF_PRUEFEN"
+                if p["aktiv"] and p["kategorie"] in ("VERKAUF_PRUEFEN", "TEILVERKAUFEN")
             ],
             key=lambda x: (-x["wichtigkeit_prozent"], -x["wert_eur"]),
         )
         kauf_pruefen_raw = [
-            s for s in enriched_slots if s["aktiv"] and s["kategorie"] == "KAUF_PRUEFEN"
+            s
+            for s in enriched_slots
+            if s["aktiv"] and s["kategorie"] in ("KAUF_PRUEFEN", "LIMIT_KAUF")
         ]
         kauf_pruefen = sorted(
             [
@@ -512,6 +531,22 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "isin": s["isin"],
                     "symbol": s["symbol"],
                     "kurs_eur": s["kurs_eur"],
+                    "kategorie": s["kategorie"],
+                    "handlung": s.get("handlung"),
+                    "strategie": s.get("strategie"),
+                    "koenigs_score": s.get("koenigs_score"),
+                    "kernscore_80": s.get("kernscore_80"),
+                    "kernscore_100": s.get("kernscore_100"),
+                    "datenabdeckung_prozent": s.get("datenabdeckung_prozent"),
+                    "smart_money_hinweis": s.get("smart_money_hinweis"),
+                    "einstieg_eur": s.get("einstieg_eur"),
+                    "stop_eur": s.get("stop_eur"),
+                    "ziel_realistisch_eur": s.get("ziel_realistisch_eur"),
+                    "crv_konservativ": s.get("crv_konservativ"),
+                    "crv_realistisch": s.get("crv_realistisch"),
+                    "crv_optimistisch": s.get("crv_optimistisch"),
+                    "sizing": s.get("sizing"),
+                    "gueltig_bis": s.get("gueltig_bis"),
                     "wichtigkeit_prozent": _calc_buy_review_importance(s, idx),
                     "begruendung": s["begruendung"],
                     "bedingung": s["bedingung"],
@@ -526,7 +561,10 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "name": p["name"],
                     "isin": p["isin"],
                     "wert_eur": p["wert_eur"],
+                    "handlung": p.get("handlung"),
                     "aktion_label": p["aktion_label"],
+                    "koenigs_score": p.get("koenigs_score"),
+                    "datenabdeckung_prozent": p.get("datenabdeckung_prozent"),
                     "wichtigkeit_prozent": int(
                         p.get("wichtigkeit_prozent")
                         or (56 if p["kategorie"] == "RISIKO_HALTEN" else (38 if p["wert_eur"] >= 50 else 28))
@@ -534,7 +572,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "begruendung": p["begruendung"],
                 }
                 for p in enriched_positions.values()
-                if p["aktiv"] and p["kategorie"] in ("RISIKO_HALTEN", "RESTWERT_HALTEN")
+                if p["aktiv"] and p["kategorie"] in ("RISIKO_HALTEN", "RESTWERT_HALTEN", "NACHKAUFEN")
             ],
             key=lambda x: -x["wichtigkeit_prozent"],
         )
@@ -551,7 +589,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         result = {
             "updated_at": datetime.now(timezone.utc).isoformat(),
-            "agent_version": signals_raw.get("agent_version", "V16.38"),
+            "agent_version": signals_raw.get("agent_version", AGENT_VERSION),
             "run_id": signals_raw.get("run_id", "LOCAL-HA"),
             "notify_required": bool(signals_raw.get("notify_required", False)),
             "status_kurz": status_kurz,
@@ -561,6 +599,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "active_position_count": len(active_positions),
             "active_watchlist_count": len(active_slots),
             "missing_quotes": missing_quotes,
+            "portfolio_limits": portfolio_limits,
             "depot": {
                 "gesamt_eur": total_eur,
                 "ing_eur": ing_eur,
