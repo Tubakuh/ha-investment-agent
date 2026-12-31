@@ -33,7 +33,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=timedelta(minutes=scan_interval_minutes),
         )
         self.storage = storage
-        self._fetcher = MarketDataFetcher(async_get_clientsession(hass))
+        self.fetcher = MarketDataFetcher(async_get_clientsession(hass))
+        self._fetcher = self.fetcher
         self._dynamic_entity_callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._last_quotes: dict[str, dict[str, Any]] = {}
 
@@ -100,6 +101,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 quelle = quote.get("quelle", "Yahoo Finance")
                 kurszeit = quote.get("kurszeit")
                 sparkline = quote.get("sparkline_30d", [])
+                spark_start = quote.get("sparkline_30d_start")
+                spark_end = quote.get("sparkline_30d_end")
             elif fallback_kurs is not None:
                 kurs_eur = float(fallback_kurs)
                 kurs_original = kurs_eur
@@ -108,6 +111,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 quelle = "Lokaler Snapshot (Fallback)"
                 kurszeit = pos.get("wert_stand")
                 sparkline = []
+                spark_start = None
+                spark_end = None
             else:
                 kurs_eur = 0.0
                 kurs_original = None
@@ -116,6 +121,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 quelle = "Keine Kursquelle"
                 kurszeit = None
                 sparkline = []
+                spark_start = None
+                spark_end = None
 
             wert_eur = round(menge * kurs_eur, 2) if aktiv else 0.0
 
@@ -154,6 +161,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "depot_anteil_prozent": 0.0,  # wird unten berechnet
                 "kategorie": pos.get("kategorie", "HALTEN"),
                 "prioritaet": int(pos.get("prioritaet", 50)),
+                "wichtigkeit_prozent": pos.get("wichtigkeit_prozent"),
                 "aktion_label": pos.get("aktion_label", "Halten"),
                 "restwertregel": bool(pos.get("restwertregel", False)),
                 "koenigs_score": pos.get("koenigs_score"),
@@ -162,6 +170,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "kurszeit": kurszeit,
                 "live": is_live,
                 "sparkline_30d": sparkline,
+                "sparkline_30d_start": spark_start,
+                "sparkline_30d_end": spark_end,
             }
 
         total_eur = round(total_eur, 2)
@@ -188,6 +198,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "symbol": symbol,
                 "isin": slot.get("isin", "ISIN nicht bestätigt"),
                 "kategorie": slot.get("kategorie", "FREI" if not aktiv else "BEOBACHTEN"),
+                "wichtigkeit_prozent": slot.get("wichtigkeit_prozent"),
                 "begruendung": slot.get("begruendung", ""),
                 "bedingung": slot.get("bedingung", ""),
                 "kurs_eur": round(float(quote["kurs_eur"]), 4) if quote and quote.get("kurs_eur") else slot.get("kurs_eur_referenz"),
@@ -198,12 +209,32 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "kurszeit": quote.get("kurszeit") if quote else None,
                 "live": bool(quotes.get(symbol)) if aktiv else False,
                 "sparkline_30d": quote.get("sparkline_30d", []) if quote else [],
+                "sparkline_30d_start": quote.get("sparkline_30d_start") if quote else None,
+                "sparkline_30d_end": quote.get("sparkline_30d_end") if quote else None,
             }
             enriched_slots.append(entry)
             if aktiv and slug:
                 watchlist_by_slug[slug] = entry
 
-        # 3. Handlungsbedarf V16.38 aggregieren (streng nach Dringlichkeit)
+        # 3. Handlungsbedarf V16.38 + Wichtigkeits-Score (%) berechnen
+        def _calc_sell_review_importance(p: dict[str, Any]) -> int:
+            if isinstance(p.get("wichtigkeit_prozent"), (int, float)):
+                return max(1, min(100, int(round(p["wichtigkeit_prozent"]))))
+            anteil = float(p.get("depot_anteil_prozent") or 0.0)
+            restwert = bool(p.get("restwertregel"))
+            day = abs(float(p.get("tagesaenderung_prozent") or 0.0))
+            if not restwert:
+                # Substanzielle Position / Klumpenrisiko (z. B. Fortescue, Venture Global, Carbios)
+                base = 64 + min(18, int(anteil * 1.6)) + (4 if day >= 5 else 0)
+                return min(88, base)
+            # Restwert-Mikrocap (geringeres absolutes Portfoliorisiko nach V16.37 Restwertregel)
+            return min(62, max(38, 44 + int(anteil * 8) + (5 if day >= 10 else 0)))
+
+        def _calc_buy_review_importance(s: dict[str, Any], idx: int) -> int:
+            if isinstance(s.get("wichtigkeit_prozent"), (int, float)):
+                return max(1, min(100, int(round(s["wichtigkeit_prozent"]))))
+            return max(52, 74 - idx * 6)
+
         verkaufen = signals_raw.get("verkaufen") or []
         kaufen = signals_raw.get("kaufen") or []
         verkauf_pruefen = sorted(
@@ -215,36 +246,50 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "depot_anteil_prozent": p["depot_anteil_prozent"],
                     "aktion_label": p["aktion_label"],
                     "restwertregel": p["restwertregel"],
+                    "wichtigkeit_prozent": _calc_sell_review_importance(p),
                     "begruendung": p["begruendung"],
                 }
                 for p in enriched_positions.values()
                 if p["aktiv"] and p["kategorie"] == "VERKAUF_PRUEFEN"
             ],
-            key=lambda x: (-x["wert_eur"], x["name"]),
+            key=lambda x: (-x["wichtigkeit_prozent"], -x["wert_eur"]),
         )
-        kauf_pruefen = [
-            {
-                "name": s["name"],
-                "isin": s["isin"],
-                "symbol": s["symbol"],
-                "kurs_eur": s["kurs_eur"],
-                "begruendung": s["begruendung"],
-                "bedingung": s["bedingung"],
-            }
-            for s in enriched_slots
-            if s["aktiv"] and s["kategorie"] == "KAUF_PRUEFEN"
+        kauf_pruefen_raw = [
+            s for s in enriched_slots if s["aktiv"] and s["kategorie"] == "KAUF_PRUEFEN"
         ]
-        warnungen = [
-            {
-                "name": p["name"],
-                "isin": p["isin"],
-                "wert_eur": p["wert_eur"],
-                "aktion_label": p["aktion_label"],
-                "begruendung": p["begruendung"],
-            }
-            for p in enriched_positions.values()
-            if p["aktiv"] and p["kategorie"] in ("RISIKO_HALTEN", "RESTWERT_HALTEN")
-        ]
+        kauf_pruefen = sorted(
+            [
+                {
+                    "name": s["name"],
+                    "isin": s["isin"],
+                    "symbol": s["symbol"],
+                    "kurs_eur": s["kurs_eur"],
+                    "wichtigkeit_prozent": _calc_buy_review_importance(s, idx),
+                    "begruendung": s["begruendung"],
+                    "bedingung": s["bedingung"],
+                }
+                for idx, s in enumerate(kauf_pruefen_raw)
+            ],
+            key=lambda x: -x["wichtigkeit_prozent"],
+        )
+        warnungen = sorted(
+            [
+                {
+                    "name": p["name"],
+                    "isin": p["isin"],
+                    "wert_eur": p["wert_eur"],
+                    "aktion_label": p["aktion_label"],
+                    "wichtigkeit_prozent": int(
+                        p.get("wichtigkeit_prozent")
+                        or (56 if p["kategorie"] == "RISIKO_HALTEN" else (38 if p["wert_eur"] >= 50 else 28))
+                    ),
+                    "begruendung": p["begruendung"],
+                }
+                for p in enriched_positions.values()
+                if p["aktiv"] and p["kategorie"] in ("RISIKO_HALTEN", "RESTWERT_HALTEN")
+            ],
+            key=lambda x: -x["wichtigkeit_prozent"],
+        )
         halten_count = sum(
             1 for p in enriched_positions.values() if p["aktiv"] and p["kategorie"] == "HALTEN"
         )

@@ -1,8 +1,8 @@
 """Asynchroner Marktdaten-Abruf (Yahoo Finance Chart API + CoinGecko Fallback).
 
 Kein API-Key erforderlich. Rechnet Fremdwährungen automatisch in EUR um
-(inklusive GBp/GBX Pence-Korrektur für Londoner Titel) und liefert
-kompakte 30-Tage-Sparklines für sofortige Charts im Dashboard.
+(inklusive GBp/GBX Pence-Korrektur für Londoner Titel) und unterstützt
+mehrere Zeiträume (1h, 1d, 1w, 1m, 1y) inklusive Zeitstempeln für die Chart-Achse.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import logging
+import time
 from typing import Any
 
 import aiohttp
@@ -20,9 +21,10 @@ _LOGGER = logging.getLogger(__name__)
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 COINGECKO_SIMPLE_URL = "https://api.coingecko.com/api/v3/simple/price"
+COINGECKO_CHART_URL = "https://api.coingecko.com/api/v3/coins/{coin_id}/market_chart"
 
 DEFAULT_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-InvestmentAgent/1.0",
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HomeAssistant-InvestmentAgent/1.2",
     "Accept": "application/json",
 }
 
@@ -36,13 +38,26 @@ FX_SYMBOLS: dict[str, str] = {
     "CHF": "EURCHF=X",
 }
 
+# Zeitraum-Mapping für das Dashboard (1h, 1d, 1w, 1m, 1y)
+TIMEFRAME_CONFIG: dict[str, tuple[str, str, int, int]] = {
+    # key: (yahoo_range, yahoo_interval, coingecko_days, cache_ttl_seconds)
+    "1h": ("1d", "5m", 1, 120),
+    "1d": ("1d", "15m", 1, 180),
+    "1w": ("5d", "60m", 7, 300),
+    "1m": ("1mo", "1d", 30, 600),
+    "1y": ("1y", "1wk", 365, 1800),
+}
+
 
 class MarketDataFetcher:
-    """Ruft aktuelle Kurse, Tagesänderungen und 30-Tage-Verläufe ab."""
+    """Ruft aktuelle Kurse, Tagesänderungen und Zeitreihen (1h..1y) in EUR ab."""
 
     def __init__(self, session: aiohttp.ClientSession, concurrency: int = 4) -> None:
         self._session = session
         self._semaphore = asyncio.Semaphore(concurrency)
+        self._fx_rates: dict[str, float] = dict(FALLBACK_FX_RATES_PER_EUR)
+        self._fx_updated_ts: float = 0.0
+        self._series_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 
     async def _fetch_yahoo_chart(
         self, symbol: str, chart_range: str = "1mo", interval: str = "1d"
@@ -59,7 +74,7 @@ class MarketDataFetcher:
                     timeout=aiohttp.ClientTimeout(total=12),
                 ) as resp:
                     if resp.status != 200:
-                        _LOGGER.debug("Yahoo HTTP %s für %s", resp.status, symbol)
+                        _LOGGER.debug("Yahoo HTTP %s für %s (%s)", resp.status, symbol, chart_range)
                         return None
                     data = await resp.json()
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
@@ -88,10 +103,48 @@ class MarketDataFetcher:
                 live_ok = True
 
         await asyncio.gather(*(_load(cur, sym) for cur, sym in FX_SYMBOLS.items()))
+        self._fx_rates = rates
+        self._fx_updated_ts = time.monotonic()
         return rates, live_ok
 
+    async def _ensure_fx_rates(self) -> dict[str, float]:
+        if time.monotonic() - self._fx_updated_ts > 900:
+            await self.fetch_fx_rates()
+        return self._fx_rates
+
+    async def fetch_coingecko_chart(
+        self, symbol: str, days: int
+    ) -> list[dict[str, Any]]:
+        """Lädt EUR-Kurshistorie für Krypto über CoinGecko (Fallback z. B. für POL)."""
+        cg_id = COINGECKO_ID_MAP.get(symbol)
+        if not cg_id:
+            return []
+        url = COINGECKO_CHART_URL.format(coin_id=cg_id)
+        params = {"vs_currency": "eur", "days": str(days)}
+        async with self._semaphore:
+            try:
+                async with self._session.get(
+                    url,
+                    params=params,
+                    headers=DEFAULT_HEADERS,
+                    timeout=aiohttp.ClientTimeout(total=12),
+                ) as resp:
+                    if resp.status != 200:
+                        return []
+                    raw = await resp.json()
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                return []
+
+        prices = raw.get("prices") or []
+        pts: list[dict[str, Any]] = []
+        for row in prices:
+            if isinstance(row, list) and len(row) >= 2 and isinstance(row[1], (int, float)):
+                ts_sec = int(row[0] / 1000)
+                pts.append({"t": ts_sec, "v": round(float(row[1]), 6)})
+        return pts
+
     async def fetch_coingecko_eur(self, symbols: list[str]) -> dict[str, dict[str, Any]]:
-        """Fallback für Kryptowährungen (BISON) über CoinGecko in EUR."""
+        """Fallback für Kryptowährungen (BISON) über CoinGecko in EUR inkl. 30T-Chart."""
         coin_ids = {
             COINGECKO_ID_MAP[s]: s for s in symbols if s in COINGECKO_ID_MAP
         }
@@ -128,6 +181,8 @@ class MarketDataFetcher:
                     if isinstance(ts, (int, float))
                     else datetime.now(timezone.utc).isoformat()
                 )
+                cg_pts = await self.fetch_coingecko_chart(symbol, 30)
+                spark = [round(p["v"], 4) for p in self._downsample(cg_pts, 30)]
                 out[symbol] = {
                     "symbol": symbol,
                     "kurs_eur": round(float(eur_price), 6),
@@ -136,9 +191,19 @@ class MarketDataFetcher:
                     "tagesaenderung_prozent": round(float(entry.get("eur_24h_change") or 0.0), 2),
                     "kurszeit": iso_ts,
                     "quelle": "CoinGecko",
+                    "sparkline_30d": spark,
+                    "sparkline_30d_start": cg_pts[0]["t"] if cg_pts else None,
+                    "sparkline_30d_end": cg_pts[-1]["t"] if cg_pts else None,
                     "live": True,
                 }
         return out
+
+    @staticmethod
+    def _downsample(pts: list[dict[str, Any]], max_points: int = 48) -> list[dict[str, Any]]:
+        if len(pts) <= max_points:
+            return pts
+        step = (len(pts) - 1) / (max_points - 1)
+        return [pts[round(i * step)] for i in range(max_points)]
 
     @staticmethod
     def _convert_to_eur(
@@ -147,7 +212,6 @@ class MarketDataFetcher:
         """Rechnet Originalwährung sauber in EUR um (inkl. GBp/GBX Pence)."""
         cur = (currency or "EUR").strip()
         if cur in ("GBp", "GBX", "GBx"):
-            # Londoner Kurse in Pence -> erst GBP, dann EUR
             gbp_price = price / 100.0
             rate = fx_rates.get("GBP", FALLBACK_FX_RATES_PER_EUR["GBP"])
             return gbp_price / rate, "GBX"
@@ -158,6 +222,70 @@ class MarketDataFetcher:
         if rate and rate > 0:
             return price / rate, cur_upper
         return price, cur_upper
+
+    async def fetch_series(self, symbol: str, timeframe: str) -> dict[str, Any]:
+        """Lädt EUR-Verlauf inkl. Zeitstempeln für 1h, 1d, 1w, 1m oder 1y (mit Cache)."""
+        tf = timeframe.lower() if timeframe else "1m"
+        if tf not in TIMEFRAME_CONFIG:
+            tf = "1m"
+
+        y_range, y_interval, cg_days, ttl = TIMEFRAME_CONFIG[tf]
+        cache_key = (symbol, tf)
+        now = time.monotonic()
+        cached = self._series_cache.get(cache_key)
+        if cached and (now - cached[0]) < ttl:
+            return cached[1]
+
+        fx_rates = await self._ensure_fx_rates()
+        pts: list[dict[str, Any]] = []
+        source = "Yahoo Finance"
+
+        res = await self._fetch_yahoo_chart(symbol, chart_range=y_range, interval=y_interval)
+        if res:
+            meta = res.get("meta") or {}
+            currency = str(meta.get("currency") or "EUR")
+            timestamps = res.get("timestamp") or []
+            closes = (
+                ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+            )
+            for ts, c in zip(timestamps, closes):
+                if isinstance(ts, (int, float)) and isinstance(c, (int, float)) and c > 0:
+                    c_eur, _ = self._convert_to_eur(float(c), currency, fx_rates)
+                    pts.append({"t": int(ts), "v": round(c_eur, 6)})
+
+        # Für 1h auf die letzten 60–90 Minuten der letzten Handelssitzung eingrenzen
+        if tf == "1h" and len(pts) > 13:
+            cutoff = pts[-1]["t"] - 3900
+            recent = [p for p in pts if p["t"] >= cutoff]
+            pts = recent if len(recent) >= 2 else pts[-12:]
+
+        # CoinGecko-Fallback für Krypto, wenn Yahoo keine Punkte liefert
+        if len(pts) < 2 and symbol in COINGECKO_ID_MAP:
+            cg_pts = await self.fetch_coingecko_chart(symbol, cg_days)
+            if tf == "1h" and len(cg_pts) > 2:
+                cutoff = cg_pts[-1]["t"] - 3900
+                recent = [p for p in cg_pts if p["t"] >= cutoff]
+                cg_pts = recent if len(recent) >= 2 else cg_pts[-12:]
+            if len(cg_pts) >= 2:
+                pts = cg_pts
+                source = "CoinGecko"
+
+        pts = self._downsample(pts, 48)
+        change_pct = None
+        if len(pts) >= 2 and pts[0]["v"] > 0:
+            change_pct = round(((pts[-1]["v"] - pts[0]["v"]) / pts[0]["v"]) * 100.0, 2)
+
+        payload = {
+            "symbol": symbol,
+            "timeframe": tf,
+            "source": source,
+            "points": pts,
+            "start_ts": pts[0]["t"] if pts else None,
+            "end_ts": pts[-1]["t"] if pts else None,
+            "change_pct": change_pct,
+        }
+        self._series_cache[cache_key] = (now, payload)
+        return payload
 
     async def fetch_quotes(
         self, symbols: list[str]
@@ -184,21 +312,28 @@ class MarketDataFetcher:
 
             eur_price, norm_cur = self._convert_to_eur(float(price), currency, fx_rates)
 
-            # 30-Tage-Schlusskurse in EUR für sofortige Sparkline-Charts
+            timestamps = res.get("timestamp") or []
             closes_raw = (
                 ((res.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
             )
             sparkline: list[float] = []
-            for c in closes_raw:
+            valid_ts: list[int] = []
+            for ts, c in zip(timestamps, closes_raw):
                 if isinstance(c, (int, float)) and c > 0:
                     c_eur, _ = self._convert_to_eur(float(c), currency, fx_rates)
                     sparkline.append(round(c_eur, 4))
-            # Letzten aktuellen Kurs anhängen, falls abweichend
-            if not sparkline or abs(sparkline[-1] - eur_price) > 1e-6:
-                sparkline.append(round(eur_price, 4))
-            sparkline = sparkline[-30:]
+                    if isinstance(ts, (int, float)):
+                        valid_ts.append(int(ts))
 
             mkt_time = meta.get("regularMarketTime")
+            if not sparkline or abs(sparkline[-1] - eur_price) > 1e-6:
+                sparkline.append(round(eur_price, 4))
+                if isinstance(mkt_time, (int, float)):
+                    valid_ts.append(int(mkt_time))
+
+            sparkline = sparkline[-30:]
+            valid_ts = valid_ts[-30:]
+
             iso_ts = (
                 datetime.fromtimestamp(mkt_time, tz=timezone.utc).isoformat()
                 if isinstance(mkt_time, (int, float))
@@ -215,12 +350,13 @@ class MarketDataFetcher:
                 "boerse": meta.get("fullExchangeName") or meta.get("exchangeName"),
                 "quelle": "Yahoo Finance",
                 "sparkline_30d": sparkline,
+                "sparkline_30d_start": valid_ts[0] if valid_ts else None,
+                "sparkline_30d_end": valid_ts[-1] if valid_ts else None,
                 "live": True,
             }
 
         await asyncio.gather(*(_load_symbol(sym) for sym in unique_symbols))
 
-        # CoinGecko-Fallback für Krypto-Symbole, die Yahoo nicht liefern konnte
         missing_crypto = [
             s for s in unique_symbols if s in COINGECKO_ID_MAP and s not in quotes
         ]

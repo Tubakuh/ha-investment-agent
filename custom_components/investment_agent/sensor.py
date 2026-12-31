@@ -310,6 +310,8 @@ class InvestmentPositionValueSensor(CoordinatorEntity[InvestmentAgentCoordinator
             "live": pos["live"],
             "kurs_entity_id": f"sensor.inv_kurs_{self._slug}",
             "sparkline_30d": pos["sparkline_30d"],
+            "sparkline_30d_start": pos.get("sparkline_30d_start"),
+            "sparkline_30d_end": pos.get("sparkline_30d_end"),
         }
 
 
@@ -418,4 +420,6 @@ class InvestmentWatchlistPriceSensor(CoordinatorEntity[InvestmentAgentCoordinato
             "kurszeit": s["kurszeit"],
             "live": s["live"],
             "sparkline_30d": s["sparkline_30d"],
+            "sparkline_30d_start": s.get("sparkline_30d_start"),
+            "sparkline_30d_end": s.get("sparkline_30d_end"),
         }

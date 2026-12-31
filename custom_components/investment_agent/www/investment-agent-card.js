@@ -1,14 +1,23 @@
 /**
- * Investment-Agent V16.38 – Moderne Broker-UI für Home Assistant (v1.1.0)
+ * Investment-Agent V16.38 – Moderne Broker-UI für Home Assistant (v1.2.0)
  *
- * Unterstützte Modi:
- * - mode: "overview"  -> Hero-Depotkopf + 2-Spalten-Handlungsbedarf (ersetzt Markdown-Textwand)
- * - mode: "portfolio" -> Alle aktiven Positionen (auto-hide bei menge == 0) mit Gradient-Charts,
- *                        Suche, Filter & Umschalter Kacheln / Kompakte Tabelle
- * - mode: "watchlist" -> 10 rotierende Kandidaten-Slots mit Gradient-Charts & Live-Kursen
- *
- * 100 % native Home-Assistant-Theme-Variablen (Dark & Light Mode), zero HACS-Frontend-Abhängigkeiten.
+ * Neu in v1.2.0:
+ * - Zeitraum-Umschalter (1H · 1T · 1W · 1M · 1J) direkt in Portfolio & Watchlist
+ *   inkl. echter Start-/End-Zeitachse und Zeitraum-% an jedem Chart!
+ * - Oben im Overview: Klare Top-Zusammenfassung aller Kauf-/Verkaufsempfehlungen
+ *   und Prüfhinweise sortiert nach Wichtigkeit in Prozent (0–100 %) mit Balken.
+ * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
+
+const CARD_VERSION = "v1.2.0";
+
+const TF_LABELS = {
+  "1h": "1 Std.",
+  "1d": "1 Tag",
+  "1w": "1 Woche",
+  "1m": "1 Monat",
+  "1y": "1 Jahr",
+};
 
 class InvestmentAgentPortfolioCard extends HTMLElement {
   constructor() {
@@ -21,10 +30,15 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       view: "cards",
     };
     this._filter = "ALL";
+    this._ovFilter = "ALL";
     this._showHold = true;
     this._view = "cards";
     this._search = "";
     this._sort = "prio";
+    this._range = "1m";
+    this._loadingRange = false;
+    this._seriesCache = {}; // range -> { symbol: { points, start_ts, end_ts, change_pct } }
+    this._refreshing = false;
     this._lastSig = "";
   }
 
@@ -41,7 +55,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
   }
 
   getCardSize() {
-    return this._config.mode === "overview" ? 6 : 8;
+    return this._config.mode === "overview" ? 7 : 8;
   }
 
   getGridOptions() {
@@ -61,7 +75,18 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     if (!this._hass) return "";
     const states = this._hass.states;
     const mode = this._config.mode;
-    const parts = [mode, this._filter, String(this._showHold), this._view, this._search, this._sort];
+    const parts = [
+      mode,
+      this._filter,
+      this._ovFilter,
+      String(this._showHold),
+      this._view,
+      this._search,
+      this._sort,
+      this._range,
+      String(this._loadingRange),
+      String(this._refreshing),
+    ];
     if (mode === "overview") {
       for (const k of [
         "sensor.investment_agent_handlungsbedarf",
@@ -83,6 +108,61 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       }
     }
     return parts.join("|");
+  }
+
+  async _selectRange(tf) {
+    if (this._range === tf && this._seriesCache[tf]) return;
+    this._range = tf;
+    if (tf === "1m" && !this._seriesCache["1m"]) {
+      // 1M ist sofort aus den Sensor-Attributen da – trotzdem optional Zeitstempel laden
+      this._render();
+      this._loadRangeFromApi(tf);
+      return;
+    }
+    if (this._seriesCache[tf]) {
+      this._render();
+      return;
+    }
+    await this._loadRangeFromApi(tf);
+  }
+
+  async _loadRangeFromApi(tf) {
+    if (!this._hass || !this._hass.callApi) return;
+    this._loadingRange = true;
+    this._render();
+    try {
+      const mode = this._config.mode === "watchlist" ? "watchlist" : "portfolio";
+      const resp = await this._hass.callApi(
+        "GET",
+        `investment_agent/charts?range=${encodeURIComponent(tf)}&mode=${mode}`
+      );
+      if (resp && resp.series) {
+        this._seriesCache[tf] = resp.series;
+      }
+    } catch (_err) {
+      // Fallback bleibt auf Sensor-Sparkline
+    } finally {
+      this._loadingRange = false;
+      this._render();
+    }
+  }
+
+  async _triggerRefresh(event) {
+    event.stopPropagation();
+    if (!this._hass || this._refreshing) return;
+    this._refreshing = true;
+    this._render();
+    try {
+      await this._hass.callService("investment_agent", "refresh_now", {});
+      this._seriesCache = {};
+    } catch (_err) {
+      // ignorieren
+    } finally {
+      setTimeout(() => {
+        this._refreshing = false;
+        this._render();
+      }, 1500);
+    }
   }
 
   _openMoreInfo(entityId) {
@@ -130,6 +210,22 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     );
   }
 
+  _fmtAxisDate(unixSec, tf) {
+    if (!unixSec) return "";
+    const d = new Date(Number(unixSec) * 1000);
+    if (Number.isNaN(d.getTime())) return "";
+    if (tf === "1h" || tf === "1d") {
+      return d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    }
+    if (tf === "1w") {
+      return d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" });
+    }
+    if (tf === "1y") {
+      return d.toLocaleDateString("de-DE", { month: "short", year: "2-digit" });
+    }
+    return d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+  }
+
   _slug(name) {
     return String(name || "")
       .toLowerCase()
@@ -141,17 +237,43 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       .replace(/^_|_$/g, "");
   }
 
-  _buildAreaChartSvg(points, uid, compact = false) {
-    if (!Array.isArray(points) || points.length < 2) {
-      return compact
-        ? `<span class="muted" style="font-size:11px">—</span>`
-        : `<div class="chart-empty">Verlauf wird aufgezeichnet …</div>`;
+  _getSeriesForItem(item) {
+    const tf = this._range;
+    const cachedMap = this._seriesCache[tf];
+    if (cachedMap && item.symbol && cachedMap[item.symbol]) {
+      const s = cachedMap[item.symbol];
+      if (Array.isArray(s.points) && s.points.length >= 2) {
+        return {
+          values: s.points.map((pt) => Number(pt.v)),
+          startTs: s.start_ts,
+          endTs: s.end_ts,
+          changePct: s.change_pct,
+          tf,
+        };
+      }
     }
-    const nums = points.map(Number).filter((n) => !Number.isNaN(n));
+    // Fallback auf 30T-Sparkline aus Sensor-Attributen
+    const vals = Array.isArray(item.sparkline_30d) ? item.sparkline_30d.map(Number) : [];
+    let changePct = null;
+    if (vals.length >= 2 && vals[0] > 0) {
+      changePct = ((vals[vals.length - 1] - vals[0]) / vals[0]) * 100;
+    }
+    return {
+      values: vals,
+      startTs: item.sparkline_30d_start || null,
+      endTs: item.sparkline_30d_end || null,
+      changePct,
+      tf: tf === "1m" ? "1m" : (this._loadingRange ? tf : "1m"),
+    };
+  }
+
+  _buildAreaChartSvg(seriesObj, uid, compact = false) {
+    const nums = (seriesObj.values || []).filter((n) => !Number.isNaN(n) && n > 0);
+    const tfLabel = TF_LABELS[seriesObj.tf] || "1 Monat";
+
     if (nums.length < 2) {
-      return compact
-        ? `<span class="muted" style="font-size:11px">—</span>`
-        : `<div class="chart-empty">Verlauf wird aufgezeichnet …</div>`;
+      if (compact) return `<span class="muted" style="font-size:11px">—</span>`;
+      return `<div class="chart-empty">${this._loadingRange ? `Lade ${tfLabel} …` : `Keine ${tfLabel}-Daten`}</div>`;
     }
 
     const min = Math.min(...nums);
@@ -177,7 +299,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const startY = pts[0][1].toFixed(1);
     const endX = pts[pts.length - 1][0].toFixed(1);
     const endY = pts[pts.length - 1][1].toFixed(1);
-    const gradId = `g_${uid.replace(/[^a-zA-Z0-9]/g, "")}`;
+    const gradId = `g_${uid.replace(/[^a-zA-Z0-9]/g, "")}_${seriesObj.tf}`;
 
     if (compact) {
       return `
@@ -195,9 +317,18 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     }
 
     const digits = min < 1 ? 4 : 2;
-    const pct30 = first > 0 ? ((last - first) / first) * 100 : null;
+    const pct = seriesObj.changePct !== null && seriesObj.changePct !== undefined
+      ? seriesObj.changePct
+      : (first > 0 ? ((last - first) / first) * 100 : null);
+    const startStr = this._fmtAxisDate(seriesObj.startTs, seriesObj.tf) || `Beginn (${tfLabel})`;
+    const endStr = this._fmtAxisDate(seriesObj.endTs, seriesObj.tf) || "Aktuell";
+
     return `
-      <svg class="area-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-label="30-Tage-Kursverlauf">
+      <div class="chart-top-meta">
+        <span class="tf-pill">${tfLabel}</span>
+        <span class="${up ? "pos" : "neg"} strong">${pct !== null ? this._fmtPct(pct) : "—"}</span>
+      </div>
+      <svg class="area-chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-label="Verlauf ${tfLabel}">
         <defs>
           <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="${color}" stop-opacity="0.30"/>
@@ -209,9 +340,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         <path d="${linePath}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         <circle cx="${endX}" cy="${endY}" r="3" fill="${color}" />
       </svg>
-      <div class="chart-meta">
-        <span>30T: ${this._fmtEur(min, digits)} – ${this._fmtEur(max, digits)}</span>
-        <span class="${up ? "pos" : "neg"}">${pct30 !== null ? `30T ${this._fmtPct(pct30)}` : ""}</span>
+      <div class="chart-axis">
+        <span>${startStr}</span>
+        <span class="muted">${this._fmtEur(min, digits)} – ${this._fmtEur(max, digits)}</span>
+        <span>${endStr}</span>
       </div>
     `;
   }
@@ -283,6 +415,113 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     return Object.values(watchBySlug).sort((a, b) => (a.slot || 99) - (b.slot || 99));
   }
 
+  _buildRankedRecommendations(attrs) {
+    const items = [];
+    const vk = attrs.verkaufen || [];
+    const kf = attrs.kaufen || [];
+    const vp = attrs.verkauf_pruefen || [];
+    const kp = attrs.kauf_pruefen || [];
+    const wn = attrs.warnungen || [];
+
+    vk.forEach((i) =>
+      items.push({
+        side: "SELL",
+        order: true,
+        badge: "VERKAUFEN (ORDER)",
+        badgeCls: "b-red",
+        barColor: "#ef4444",
+        accentCls: "accent-red",
+        wichtigkeit: Number(i.wichtigkeit_prozent ?? 96),
+        name: i.name,
+        isin: i.isin,
+        entityId: `sensor.inv_wert_${this._slug(i.name)}`,
+        rightTop: i.limit_eur ? `Limit ${this._fmtEur(i.limit_eur)}` : this._fmtEur(i.wert_eur),
+        rightSub: i.menge ? `${i.menge} Stk.` : "Freigegeben",
+        text: i.begruendung || "Freigegebene Verkaufsempfehlung nach V16.38.",
+      })
+    );
+
+    kf.forEach((i) =>
+      items.push({
+        side: "BUY",
+        order: true,
+        badge: "KAUFEN (ORDER)",
+        badgeCls: "b-green",
+        barColor: "#22c55e",
+        accentCls: "accent-green",
+        wichtigkeit: Number(i.wichtigkeit_prozent ?? 92),
+        name: i.name,
+        isin: i.isin,
+        entityId: `sensor.inv_watch_${this._slug(i.name)}`,
+        rightTop: i.limit_eur ? `Limit ${this._fmtEur(i.limit_eur)}` : this._fmtEur(i.kurs_eur),
+        rightSub: i.menge ? `${i.menge} Stk.` : "Freigegeben",
+        text: i.begruendung || "Freigegebene Kaufempfehlung nach V16.38.",
+      })
+    );
+
+    vp.forEach((i) => {
+      const anteil = Number(i.depot_anteil_prozent || 0);
+      const fallbackImp = !i.restwertregel
+        ? Math.min(88, 64 + Math.min(18, Math.round(anteil * 1.6)))
+        : Math.min(60, Math.max(38, 44 + Math.round(anteil * 8)));
+      items.push({
+        side: "SELL",
+        order: false,
+        badge: i.aktion_label || "Verkauf prüfen",
+        badgeCls: "b-amber",
+        barColor: "#f59e0b",
+        accentCls: "accent-amber",
+        wichtigkeit: Number(i.wichtigkeit_prozent ?? fallbackImp),
+        name: i.name,
+        isin: i.isin,
+        restwert: Boolean(i.restwertregel),
+        entityId: `sensor.inv_wert_${this._slug(i.name)}`,
+        rightTop: this._fmtEur(i.wert_eur),
+        rightSub: `${anteil} % Depot`,
+        text: i.begruendung || "Verkaufs-/Reduktionsprüfung empfohlen.",
+      });
+    });
+
+    kp.forEach((i, idx) =>
+      items.push({
+        side: "BUY",
+        order: false,
+        badge: "Kauf prüfen",
+        badgeCls: "b-blue",
+        barColor: "#3b82f6",
+        accentCls: "accent-blue",
+        wichtigkeit: Number(i.wichtigkeit_prozent ?? Math.max(54, 74 - idx * 6)),
+        name: i.name,
+        isin: i.isin,
+        entityId: `sensor.inv_watch_${this._slug(i.name)}`,
+        rightTop: this._fmtEur(i.kurs_eur),
+        rightSub: "Kandidat",
+        text: i.bedingung || i.begruendung || "Bodenbildung & V16.38-Prüfung abwarten.",
+      })
+    );
+
+    wn.forEach((i) =>
+      items.push({
+        side: "RISK",
+        order: false,
+        badge: i.aktion_label || "Risiko / Restwert",
+        badgeCls: "b-muted",
+        barColor: "#94a3b8",
+        accentCls: "accent-muted",
+        wichtigkeit: Number(i.wichtigkeit_prozent ?? (Number(i.wert_eur || 0) > 500 ? 55 : 35)),
+        name: i.name,
+        isin: i.isin,
+        entityId: `sensor.inv_wert_${this._slug(i.name)}`,
+        rightTop: this._fmtEur(i.wert_eur),
+        rightSub: "Halten (Sonderfall)",
+        text: i.begruendung || "",
+      })
+    );
+
+    items.sort((a, b) => b.wichtigkeit - a.wichtigkeit);
+    return items;
+  }
+
   _renderOverview() {
     const hb = this._hass?.states["sensor.investment_agent_handlungsbedarf"];
     const attrs = (hb && hb.attributes) || {};
@@ -296,105 +535,57 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const kf = attrs.kaufen || [];
     const vp = attrs.verkauf_pruefen || [];
     const kp = attrs.kauf_pruefen || [];
-    const wn = attrs.warnungen || [];
     const schluss = attrs.schlussuebersicht || {};
     const liveHits = attrs.live_hits || 0;
     const activeCount = attrs.active_position_count || 0;
 
-    const sellOrderHtml =
-      vk.length > 0
-        ? vk
-            .map(
-              (i) => `
-            <div class="action-row accent-red" data-entity="sensor.inv_wert_${this._slug(i.name)}">
-              <div class="ar-left">
-                <div class="ar-name">${i.name} ${this._isinBtn(i.isin)}</div>
-                <div class="ar-sub">${i.begruendung || ""}</div>
-              </div>
-              <div class="ar-right">
-                <span class="badge b-red">VERKAUFEN</span>
-                <div class="ar-val">Limit ${this._fmtEur(i.limit_eur)}</div>
-              </div>
-            </div>`
-            )
-            .join("")
-        : `<div class="quiet-box"><span class="dot dot-muted"></span>Keine freigegebene Verkaufsorder</div>`;
+    const allRanked = this._buildRankedRecommendations(attrs);
+    const visibleRanked = allRanked.filter((item) => {
+      if (this._ovFilter === "SELL") return item.side === "SELL";
+      if (this._ovFilter === "BUY") return item.side === "BUY";
+      if (this._ovFilter === "TOP") return item.wichtigkeit >= 60;
+      return true;
+    });
 
-    const buyOrderHtml =
-      kf.length > 0
-        ? kf
-            .map(
-              (i) => `
-            <div class="action-row accent-green" data-entity="sensor.inv_watch_${this._slug(i.name)}">
-              <div class="ar-left">
-                <div class="ar-name">${i.name} ${this._isinBtn(i.isin)}</div>
-                <div class="ar-sub">${i.begruendung || ""}</div>
-              </div>
-              <div class="ar-right">
-                <span class="badge b-green">KAUFEN</span>
-                <div class="ar-val">Limit ${this._fmtEur(i.limit_eur)}</div>
-              </div>
-            </div>`
-            )
-            .join("")
-        : `<div class="quiet-box"><span class="dot dot-muted"></span>Keine freigegebene Kauforder</div>`;
+    const summaryBanner =
+      vk.length > 0 || kf.length > 0
+        ? `<div class="summary-banner summary-active">
+             <strong>Handlungsbedarf aktiv:</strong> ${vk.length} freigegebene Verkaufsorder · ${kf.length} freigegebene Kauforder – bitte Details unten prüfen (keine automatische Order).
+           </div>`
+        : `<div class="summary-banner">
+             <strong>Zusammenfassung:</strong> Aktuell <strong>0 freigegebene Sofort-Orders</strong> (weder sofort verkaufen noch sofort kaufen). Unten stehen alle <strong>${vp.length} Verkaufs- & ${kp.length} Kaufprüfungen</strong> sortiert nach <strong>Wichtigkeit (%)</strong>.
+           </div>`;
 
-    const vpHtml = vp.length
-      ? vp
+    const rankedHtml = visibleRanked.length
+      ? visibleRanked
           .map(
-            (i) => `
-          <div class="action-row accent-amber" data-entity="sensor.inv_wert_${this._slug(i.name)}">
-            <div class="ar-left">
-              <div class="ar-name">
-                <span>${i.name}</span>
-                ${this._isinBtn(i.isin)}
-                ${i.restwertregel ? `<span class="tag-soft">Restwert</span>` : ""}
+            (r) => `
+          <div class="rank-row ${r.accentCls}" data-entity="${r.entityId}">
+            <div class="rank-pct-box">
+              <div class="rank-pct" style="color:${r.barColor}">${r.wichtigkeit} %</div>
+              <div class="rank-bar-track">
+                <div class="rank-bar-fill" style="width:${r.wichtigkeit}%; background:${r.barColor}"></div>
               </div>
-              <div class="ar-sub">${i.aktion_label || "Verkauf prüfen"}</div>
             </div>
-            <div class="ar-right">
-              <div class="ar-val">${this._fmtEur(i.wert_eur)}</div>
-              <div class="ar-sub">${i.depot_anteil_prozent || 0} % Depot</div>
+
+            <div class="rank-mid">
+              <div class="rank-title">
+                <span class="strong">${r.name}</span>
+                ${this._isinBtn(r.isin)}
+                <span class="badge ${r.badgeCls}">${r.badge}</span>
+                ${r.restwert ? `<span class="tag-soft">Restwertregel</span>` : ""}
+              </div>
+              <div class="rank-reason">${r.text}</div>
+            </div>
+
+            <div class="rank-right">
+              <div class="rank-val">${r.rightTop}</div>
+              <div class="rank-sub">${r.rightSub}</div>
             </div>
           </div>`
           )
           .join("")
-      : `<div class="quiet-box">Keine offenen Verkaufsprüfungen</div>`;
-
-    const kpHtml = kp.length
-      ? kp
-          .map(
-            (i) => `
-          <div class="action-row accent-blue" data-entity="sensor.inv_watch_${this._slug(i.name)}">
-            <div class="ar-left">
-              <div class="ar-name"><span>${i.name}</span> ${this._isinBtn(i.isin)}</div>
-              <div class="ar-sub">${i.bedingung || i.begruendung || "Bodenbildung abwarten"}</div>
-            </div>
-            <div class="ar-right">
-              <div class="ar-val">${this._fmtEur(i.kurs_eur)}</div>
-              <div class="ar-sub">Kandidat</div>
-            </div>
-          </div>`
-          )
-          .join("")
-      : `<div class="quiet-box">Keine offenen Kaufprüfungen</div>`;
-
-    const wnHtml = wn.length
-      ? wn
-          .map(
-            (i) => `
-          <div class="action-row accent-muted" data-entity="sensor.inv_wert_${this._slug(i.name)}">
-            <div class="ar-left">
-              <div class="ar-name"><span>${i.name}</span> ${this._isinBtn(i.isin)}</div>
-              <div class="ar-sub">${i.aktion_label || "Risikoprüfung"}</div>
-            </div>
-            <div class="ar-right">
-              <div class="ar-val">${this._fmtEur(i.wert_eur)}</div>
-            </div>
-          </div>`
-          )
-          .join("")
-      : "";
+      : `<div class="empty">Keine Einträge in dieser Filtergruppe.</div>`;
 
     return `
       <div class="hero">
@@ -412,55 +603,66 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           </div>
         </div>
 
-        <div class="kpi-row">
-          <div class="kpi ${vk.length > 0 ? "kpi-red" : ""}">
-            <div class="kpi-num">${vk.length}</div>
-            <div class="kpi-lbl">Verkaufen</div>
+        <div class="hero-right">
+          <div class="kpi-row">
+            <div class="kpi ${vk.length > 0 ? "kpi-red" : ""}">
+              <div class="kpi-num">${vk.length}</div>
+              <div class="kpi-lbl">Verkaufen</div>
+            </div>
+            <div class="kpi ${kf.length > 0 ? "kpi-green" : ""}">
+              <div class="kpi-num">${kf.length}</div>
+              <div class="kpi-lbl">Kaufen</div>
+            </div>
+            <div class="kpi kpi-amber">
+              <div class="kpi-num">${vp.length}</div>
+              <div class="kpi-lbl">Verk. prüfen</div>
+            </div>
+            <div class="kpi kpi-blue">
+              <div class="kpi-num">${kp.length}</div>
+              <div class="kpi-lbl">Kauf prüfen</div>
+            </div>
           </div>
-          <div class="kpi ${kf.length > 0 ? "kpi-green" : ""}">
-            <div class="kpi-num">${kf.length}</div>
-            <div class="kpi-lbl">Kaufen</div>
-          </div>
-          <div class="kpi kpi-amber">
-            <div class="kpi-num">${vp.length}</div>
-            <div class="kpi-lbl">Verkauf prüfen</div>
-          </div>
-          <div class="kpi kpi-blue">
-            <div class="kpi-num">${kp.length}</div>
-            <div class="kpi-lbl">Kauf prüfen</div>
-          </div>
+          <button class="refresh-btn" data-refresh="1">${this._refreshing ? "↻ Aktualisiere Kurse …" : "↻ Kurse jetzt aktualisieren"}</button>
         </div>
       </div>
 
-      <div class="ov-grid">
-        <div class="ov-col">
-          <div class="sec-head"><span class="dot dot-red"></span>1. Verkaufen (freigegeben)</div>
-          ${sellOrderHtml}
+      ${summaryBanner}
 
-          <div class="sec-head" style="margin-top:14px"><span class="dot dot-amber"></span>3. Verkauf prüfen (${vp.length})</div>
-          <div class="action-list">${vpHtml}</div>
-        </div>
-
-        <div class="ov-col">
-          <div class="sec-head"><span class="dot dot-green"></span>2. Kaufen (freigegeben)</div>
-          ${buyOrderHtml}
-
-          <div class="sec-head" style="margin-top:14px"><span class="dot dot-blue"></span>4. Kauf prüfen (${kp.length})</div>
-          <div class="action-list">${kpHtml}</div>
-
-          ${
-            wnHtml
-              ? `<div class="sec-head" style="margin-top:14px"><span class="dot dot-muted"></span>5. Risiko- & Restwert-Halten (${wn.length})</div>
-                 <div class="action-list">${wnHtml}</div>`
-              : ""
-          }
+      <div class="rank-head">
+        <div class="sec-title">Kauf- & Verkaufsempfehlungen nach Wichtigkeit (%)</div>
+        <div class="filters" style="margin:0">
+          <button class="chip ${this._ovFilter === "ALL" ? "active" : ""}" data-ov-filter="ALL">Alle (${allRanked.length})</button>
+          <button class="chip ${this._ovFilter === "TOP" ? "active" : ""}" data-ov-filter="TOP">Wichtig (≥ 60 %)</button>
+          <button class="chip ${this._ovFilter === "SELL" ? "active" : ""}" data-ov-filter="SELL">Verkauf (${vk.length + vp.length})</button>
+          <button class="chip ${this._ovFilter === "BUY" ? "active" : ""}" data-ov-filter="BUY">Kauf (${kf.length + kp.length})</button>
         </div>
       </div>
+
+      <div class="rank-list">${rankedHtml}</div>
 
       <div class="ov-foot">
-        <strong>Schlussübersicht:</strong>
-        ${schluss.verkaufen_text || "Keine freigegebene Verkaufsorder."} ·
-        ${schluss.kaufen_text || "Keine freigegebene Kauforder."}
+        <span><strong>Schlussübersicht:</strong> ${schluss.verkaufen_text || "Keine freigegebene Verkaufsorder."} · ${schluss.kaufen_text || "Keine freigegebene Kauforder."}</span>
+        <span class="ver-tag">${CARD_VERSION}</span>
+      </div>
+    `;
+  }
+
+  _renderTimeframeBar() {
+    const items = [
+      ["1h", "1H"],
+      ["1d", "1T"],
+      ["1w", "1W"],
+      ["1m", "1M"],
+      ["1y", "1J"],
+    ];
+    return `
+      <div class="tf-switch" role="group" aria-label="Chart-Zeitraum">
+        ${items
+          .map(
+            ([k, lbl]) =>
+              `<button class="tf-btn ${this._range === k ? "active" : ""}" data-range="${k}">${lbl}</button>`
+          )
+          .join("")}
       </div>
     `;
   }
@@ -512,8 +714,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 <th class="r">Stück</th>
                 <th class="r">Kurs</th>
                 <th class="r">Wert</th>
-                <th class="r">Heute</th>
-                <th>30T</th>
+                <th class="r">${TF_LABELS[this._range]}</th>
+                <th>Verlauf</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -521,8 +723,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
               ${filtered
                 .map((p) => {
                   const badge = this._badgeMeta(p.kategorie);
-                  const d = p.tagesaenderung_prozent;
-                  const dayCls = d > 0 ? "pos" : d < 0 ? "neg" : "muted";
+                  const ser = this._getSeriesForItem(p);
+                  const pct = ser.changePct !== null ? ser.changePct : p.tagesaenderung_prozent;
+                  const pctCls = pct > 0 ? "pos" : pct < 0 ? "neg" : "muted";
                   const kDigits = Number(p.kurs_eur) < 1 ? 4 : 2;
                   return `
                     <tr data-entity="${p.entityId}">
@@ -534,8 +737,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                       <td class="r mono">${Number(p.menge).toLocaleString("de-DE", { maximumFractionDigits: 4 })}</td>
                       <td class="r mono">${this._fmtEur(p.kurs_eur, kDigits)}</td>
                       <td class="r mono strong">${this._fmtEur(p.wert)}</td>
-                      <td class="r mono ${dayCls}">${this._fmtPct(d)}</td>
-                      <td>${this._buildAreaChartSvg(p.sparkline_30d, "t_" + p.slug, true)}</td>
+                      <td class="r mono ${pctCls}">${this._fmtPct(pct)}</td>
+                      <td>${this._buildAreaChartSvg(ser, "t_" + p.slug, true)}</td>
                       <td><span class="badge ${badge.cls}">${p.aktion_label || badge.label}</span></td>
                     </tr>`;
                 })
@@ -550,6 +753,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           ${filtered
             .map((p) => {
               const badge = this._badgeMeta(p.kategorie);
+              const ser = this._getSeriesForItem(p);
               const d = p.tagesaenderung_prozent;
               const dayPillCls = d > 0 ? "pill-pos" : d < 0 ? "pill-neg" : "pill-flat";
               const kDigits = Number(p.kurs_eur) < 1 ? 4 : 2;
@@ -569,18 +773,18 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                       <div class="sc-val">${this._fmtEur(p.wert)}</div>
                       <div class="sc-sub">${mengeFmt} Stk. × ${this._fmtEur(p.kurs_eur, kDigits)} · ${p.depot_anteil_prozent || 0} %</div>
                     </div>
-                    <span class="day-pill ${dayPillCls}">${this._fmtPct(d)}</span>
+                    <span class="day-pill ${dayPillCls}" title="Tagesänderung">Heute ${this._fmtPct(d)}</span>
                   </div>
 
                   <div class="sc-chart">
-                    ${this._buildAreaChartSvg(p.sparkline_30d, "p_" + p.slug, false)}
+                    ${this._buildAreaChartSvg(ser, "p_" + p.slug, false)}
                   </div>
 
                   <div class="sc-foot">
                     ${this._isinBtn(p.isin)}
                     ${
                       p.kursEntityId
-                        ? `<button class="mini-btn" data-more="${p.kursEntityId}">Kurs-Verlauf</button>`
+                        ? `<button class="mini-btn" data-more="${p.kursEntityId}">HA-History</button>`
                         : ""
                     }
                   </div>
@@ -596,15 +800,16 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       <div class="toolbar">
         <div>
           <div class="title">${this._config.title || "Meine Positionen"}</div>
-          <div class="subtitle">${all.length} aktive Positionen · Klick auf Karte öffnet HA-Verlaufschart</div>
+          <div class="subtitle">${all.length} aktive Positionen · Zeitraum: <strong>${TF_LABELS[this._range]}</strong>${this._loadingRange ? " (lade …)" : ""} · Klick öffnet HA-Detailverlauf</div>
         </div>
         <div class="controls">
-          <input class="search" type="search" placeholder="Suchen (Name, Symbol, ISIN)…" value="${this._search.replace(/"/g, "&quot;")}" />
+          ${this._renderTimeframeBar()}
+          <input class="search" type="search" placeholder="Suchen…" value="${this._search.replace(/"/g, "&quot;")}" />
           <select class="select-sort">
-            <option value="prio" ${this._sort === "prio" ? "selected" : ""}>Sort: Dringlichkeit</option>
+            <option value="prio" ${this._sort === "prio" ? "selected" : ""}>Sort: Wichtigkeit</option>
             <option value="value" ${this._sort === "value" ? "selected" : ""}>Sort: Wert €</option>
-            <option value="day_desc" ${this._sort === "day_desc" ? "selected" : ""}>Sort: Tages-Gewinner</option>
-            <option value="day_asc" ${this._sort === "day_asc" ? "selected" : ""}>Sort: Tages-Verlierer</option>
+            <option value="day_desc" ${this._sort === "day_desc" ? "selected" : ""}>Sort: Gewinner</option>
+            <option value="day_asc" ${this._sort === "day_asc" ? "selected" : ""}>Sort: Verlierer</option>
           </select>
           <div class="view-switch">
             <button class="vs-btn ${this._view === "cards" ? "active" : ""}" data-view="cards">Kacheln</button>
@@ -639,12 +844,13 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 <span class="badge b-muted">Frei</span>
               </div>
               <div class="sc-sub" style="margin-top:8px">
-                Freier Echtzeit-Slot – belegbar über Dienst <code>investment_agent.set_watchlist_slot</code>
+                Freier Echtzeit-Slot – belegbar per Chat oder Dienst <code>investment_agent.set_watchlist_slot</code>
               </div>
             </div>
           `;
         }
         const badge = this._badgeMeta(s.kategorie);
+        const ser = this._getSeriesForItem(s);
         const d = s.tagesaenderung_prozent;
         const dayPillCls = d > 0 ? "pill-pos" : d < 0 ? "pill-neg" : "pill-flat";
         const price = s.kurs_eur ?? s.state;
@@ -664,11 +870,11 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 <div class="sc-val">${this._fmtEur(price, kDigits)}</div>
                 <div class="sc-sub">${s.live ? "● Live-Kurs" : "○ Referenz"}</div>
               </div>
-              <span class="day-pill ${dayPillCls}">${this._fmtPct(d)}</span>
+              <span class="day-pill ${dayPillCls}">Heute ${this._fmtPct(d)}</span>
             </div>
 
             <div class="sc-chart">
-              ${this._buildAreaChartSvg(s.sparkline_30d, "w_" + (s.slug || s.slot), false)}
+              ${this._buildAreaChartSvg(ser, "w_" + (s.slug || s.slot), false)}
             </div>
 
             ${s.bedingung ? `<div class="sc-note">${s.bedingung}</div>` : ""}
@@ -686,7 +892,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       <div class="toolbar">
         <div>
           <div class="title">${this._config.title || "Watchlist – 10 Rotierende Slots"}</div>
-          <div class="subtitle">${activeCount} von 10 Slots aktiv · Jeder Kandidat schreibt eine eigene saubere HA-Kurshistorie</div>
+          <div class="subtitle">${activeCount} von 10 Slots aktiv · Zeitraum: <strong>${TF_LABELS[this._range]}</strong>${this._loadingRange ? " (lade …)" : ""}</div>
+        </div>
+        <div class="controls">
+          ${this._renderTimeframeBar()}
         </div>
       </div>
       <div class="card-grid">${cards || '<div class="empty">Noch keine Watchlist-Daten geladen.</div>'}</div>
@@ -706,11 +915,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         :host { display: block; width: 100%; }
-        ha-card {
-          padding: 16px;
-          border-radius: var(--ha-card-border-radius, 14px);
-          overflow: hidden;
-        }
+        ha-card { padding: 16px; border-radius: var(--ha-card-border-radius, 14px); overflow: hidden; }
         * { box-sizing: border-box; }
         .muted { color: var(--secondary-text-color); }
         .pos { color: #22c55e; }
@@ -721,10 +926,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         /* Hero Overview */
         .hero {
           display: grid;
-          grid-template-columns: 1.5fr 1fr;
+          grid-template-columns: 1.4fr 1fr;
           gap: 16px;
           align-items: center;
-          padding-bottom: 16px;
+          padding-bottom: 14px;
           border-bottom: 1px solid var(--divider-color);
         }
         @media (max-width: 820px) { .hero { grid-template-columns: 1fr; } }
@@ -738,17 +943,18 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .alloc-ing { background: #3b82f6; }
         .alloc-bison { background: #a855f7; }
 
+        .hero-right { display: flex; flex-direction: column; gap: 8px; }
         .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
         @media (max-width: 520px) { .kpi-row { grid-template-columns: repeat(2, 1fr); } }
         .kpi {
           background: var(--secondary-background-color, rgba(127,127,127,0.08));
           border: 1px solid var(--divider-color);
           border-radius: 12px;
-          padding: 10px 8px;
+          padding: 9px 6px;
           text-align: center;
         }
-        .kpi-num { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
-        .kpi-lbl { font-size: 11px; color: var(--secondary-text-color); margin-top: 2px; }
+        .kpi-num { font-size: 21px; font-weight: 700; font-variant-numeric: tabular-nums; }
+        .kpi-lbl { font-size: 11px; color: var(--secondary-text-color); margin-top: 1px; }
         .kpi-red { border-color: rgba(239,68,68,0.6); }
         .kpi-red .kpi-num { color: #ef4444; }
         .kpi-green { border-color: rgba(34,197,94,0.6); }
@@ -756,51 +962,105 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .kpi-amber .kpi-num { color: #f59e0b; }
         .kpi-blue .kpi-num { color: #3b82f6; }
 
-        .ov-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 16px; }
-        @media (max-width: 820px) { .ov-grid { grid-template-columns: 1fr; } }
-        .sec-head { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--secondary-text-color); margin-bottom: 8px; }
-        .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-        .dot-red { background: #ef4444; }
-        .dot-green { background: #22c55e; }
-        .dot-amber { background: #f59e0b; }
-        .dot-blue { background: #3b82f6; }
-        .dot-muted { background: var(--secondary-text-color); opacity: 0.6; }
-
-        .quiet-box {
-          display: flex; align-items: center; gap: 8px;
-          padding: 9px 12px; border-radius: 10px; font-size: 12px;
-          color: var(--secondary-text-color);
-          background: var(--secondary-background-color, rgba(127,127,127,0.06));
-          border: 1px dashed var(--divider-color);
+        .refresh-btn {
+          align-self: flex-end;
+          border: 1px solid var(--divider-color);
+          background: var(--secondary-background-color, rgba(127,127,127,0.08));
+          color: var(--primary-text-color);
+          border-radius: 8px;
+          padding: 5px 11px;
+          font-size: 12px;
+          cursor: pointer;
         }
-        .action-list { display: flex; flex-direction: column; gap: 6px; }
-        .action-row {
-          display: flex; justify-content: space-between; align-items: center; gap: 10px;
-          padding: 8px 11px; border-radius: 10px; cursor: pointer;
+        .refresh-btn:hover { border-color: var(--primary-color); }
+
+        /* Summary & Ranked % List */
+        .summary-banner {
+          margin-top: 12px;
+          padding: 10px 13px;
+          border-radius: 10px;
+          font-size: 12px;
+          line-height: 1.45;
+          color: var(--primary-text-color);
+          background: var(--secondary-background-color, rgba(127,127,127,0.08));
+          border: 1px solid var(--divider-color);
+        }
+        .summary-active { border-color: #ef4444; background: rgba(239,68,68,0.10); }
+
+        .rank-head {
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          margin-top: 14px;
+          margin-bottom: 10px;
+        }
+        .sec-title { font-size: 14px; font-weight: 700; color: var(--primary-text-color); }
+        .rank-list { display: flex; flex-direction: column; gap: 7px; }
+        .rank-row {
+          display: grid;
+          grid-template-columns: 74px 1fr auto;
+          align-items: center;
+          gap: 12px;
+          padding: 9px 12px;
+          border-radius: 11px;
+          cursor: pointer;
           background: var(--secondary-background-color, rgba(127,127,127,0.07));
           border: 1px solid var(--divider-color);
           border-left-width: 3px;
-          transition: border-color 0.15s ease, transform 0.12s ease;
+          transition: border-color 0.15s ease;
         }
-        .action-row:hover { border-color: var(--primary-color); }
+        @media (max-width: 620px) {
+          .rank-row { grid-template-columns: 62px 1fr; }
+          .rank-right { grid-column: 2; text-align: left !important; }
+        }
+        .rank-row:hover { border-color: var(--primary-color); }
         .accent-red { border-left-color: #ef4444; }
         .accent-green { border-left-color: #22c55e; }
         .accent-amber { border-left-color: #f59e0b; }
         .accent-blue { border-left-color: #3b82f6; }
         .accent-muted { border-left-color: var(--secondary-text-color); }
-        .ar-left { min-width: 0; }
-        .ar-name { font-size: 13px; font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--primary-text-color); }
-        .ar-sub { font-size: 11px; color: var(--secondary-text-color); margin-top: 2px; }
-        .ar-right { text-align: right; shrink: 0; white-space: nowrap; }
-        .ar-val { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--primary-text-color); }
-        .tag-soft { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--divider-color); color: var(--secondary-text-color); }
-        .ov-foot { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--divider-color); font-size: 12px; color: var(--secondary-text-color); }
 
-        /* Toolbar & Controls */
+        .rank-pct-box { display: flex; flex-direction: column; gap: 4px; }
+        .rank-pct { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
+        .rank-bar-track { width: 100%; height: 5px; border-radius: 999px; background: var(--divider-color); overflow: hidden; }
+        .rank-bar-fill { height: 100%; border-radius: 999px; }
+
+        .rank-mid { min-width: 0; }
+        .rank-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--primary-text-color); }
+        .rank-reason { font-size: 12px; color: var(--secondary-text-color); margin-top: 3px; line-height: 1.35; }
+        .rank-right { text-align: right; white-space: nowrap; }
+        .rank-val { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--primary-text-color); }
+        .rank-sub { font-size: 11px; color: var(--secondary-text-color); }
+        .tag-soft { font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--divider-color); color: var(--secondary-text-color); }
+
+        .ov-foot {
+          display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+          margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--divider-color);
+          font-size: 12px; color: var(--secondary-text-color);
+        }
+        .ver-tag { font-family: monospace; font-size: 11px; opacity: 0.7; }
+
+        /* Toolbar, Timeframe Switcher & Controls */
         .toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
         .title { font-size: 16px; font-weight: 700; color: var(--primary-text-color); }
         .subtitle { font-size: 12px; color: var(--secondary-text-color); margin-top: 2px; }
         .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+        .tf-switch, .view-switch {
+          display: inline-flex;
+          border: 1px solid var(--divider-color);
+          border-radius: 8px;
+          overflow: hidden;
+          background: var(--secondary-background-color, rgba(127,127,127,0.06));
+        }
+        .tf-btn, .vs-btn {
+          border: none; background: transparent; color: var(--secondary-text-color);
+          padding: 6px 9px; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        .tf-btn.active, .vs-btn.active { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+
         .search, .select-sort {
           background: var(--secondary-background-color, rgba(127,127,127,0.08));
           border: 1px solid var(--divider-color);
@@ -809,13 +1069,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           padding: 6px 10px;
           font-size: 12px;
         }
-        .search { width: 200px; max-width: 100%; }
-        .view-switch { display: inline-flex; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; }
-        .vs-btn {
-          border: none; background: transparent; color: var(--secondary-text-color);
-          padding: 6px 10px; font-size: 12px; cursor: pointer;
-        }
-        .vs-btn.active { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+        .search { width: 155px; max-width: 100%; }
 
         .filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
         .chip {
@@ -825,7 +1079,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         }
         .chip.active { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
 
-        /* Responsive Multi-Column Stock Card Grid */
+        /* Multi-Column Stock Card Grid */
         .card-grid {
           display: grid;
           grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
@@ -839,7 +1093,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           cursor: pointer;
           display: flex;
           flex-direction: column;
-          gap: 9px;
+          gap: 8px;
           transition: border-color 0.15s ease, transform 0.15s ease;
         }
         .stock-card:hover { border-color: var(--primary-color); transform: translateY(-1px); }
@@ -862,11 +1116,20 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .pill-flat { background: rgba(127,127,127,0.15); color: var(--secondary-text-color); }
 
         .sc-chart { margin-top: 2px; }
+        .chart-top-meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; margin-bottom: 3px; }
+        .tf-pill {
+          font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 5px;
+          background: var(--card-background-color); border: 1px solid var(--divider-color);
+          color: var(--secondary-text-color);
+        }
         .area-chart { width: 100%; height: 54px; display: block; }
-        .chart-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; margin-top: 3px; }
+        .chart-axis {
+          display: flex; justify-content: space-between; gap: 6px;
+          font-size: 10px; color: var(--secondary-text-color);
+          font-variant-numeric: tabular-nums; margin-top: 3px;
+        }
         .chart-empty { font-size: 11px; color: var(--secondary-text-color); text-align: center; padding: 14px 0; }
         .sc-note { font-size: 11px; color: var(--secondary-text-color); line-height: 1.35; }
-
         .sc-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--divider-color); }
 
         .badge { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
@@ -889,7 +1152,6 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         .isin-btn:hover, .mini-btn:hover { border-color: var(--primary-color); }
         .isin-missing { font-size: 11px; color: var(--secondary-text-color); opacity: 0.7; }
 
-        /* Table View */
         .tbl-wrap { overflow-x: auto; }
         .pos-table { width: 100%; border-collapse: collapse; font-size: 12px; }
         .pos-table th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--divider-color); color: var(--secondary-text-color); font-weight: 600; font-size: 11px; }
@@ -904,7 +1166,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       <ha-card>${body}</ha-card>
     `;
 
-    // Bind events
+    // Events
     const searchEl = this.shadowRoot.querySelector(".search");
     if (searchEl) {
       searchEl.addEventListener("input", (e) => {
@@ -925,6 +1187,15 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         this._render();
       });
     }
+    this.shadowRoot.querySelectorAll("[data-range]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._selectRange(btn.getAttribute("data-range"));
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-refresh]").forEach((btn) => {
+      btn.addEventListener("click", (e) => this._triggerRefresh(e));
+    });
     this.shadowRoot.querySelectorAll("[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this._view = btn.getAttribute("data-view");
@@ -934,6 +1205,12 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     this.shadowRoot.querySelectorAll("[data-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this._filter = btn.getAttribute("data-filter");
+        this._render();
+      });
+    });
+    this.shadowRoot.querySelectorAll("[data-ov-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._ovFilter = btn.getAttribute("data-ov-filter");
         this._render();
       });
     });

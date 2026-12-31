@@ -277,3 +277,48 @@ class InvestmentAgentImportView(HomeAssistantView):
         await self._coordinator.async_request_refresh()
         return web.json_response({"status": "ok", **res})
 
+
+class InvestmentAgentChartsView(HomeAssistantView):
+    """Liefert EUR-Kursverläufe inkl. Zeitstempeln für 1h, 1d, 1w, 1m oder 1y in einem Aufruf."""
+
+    url = "/api/investment_agent/charts"
+    name = "api:investment_agent:charts"
+    requires_auth = True
+
+    def __init__(self, coordinator: InvestmentAgentCoordinator) -> None:
+        self._coordinator = coordinator
+
+    async def get(self, request: web.Request) -> web.Response:
+        import asyncio
+
+        tf = (request.query.get("range") or "1m").lower()
+        if tf not in ("1h", "1d", "1w", "1m", "1y"):
+            tf = "1m"
+
+        mode = (request.query.get("mode") or "all").lower()
+        data = self._coordinator.data or {}
+
+        symbols: list[str] = []
+        if mode in ("all", "portfolio"):
+            for p in (data.get("positions") or {}).values():
+                if p.get("aktiv") and p.get("symbol"):
+                    symbols.append(str(p["symbol"]))
+        if mode in ("all", "watchlist"):
+            for s in data.get("watchlist_slots") or []:
+                if s.get("aktiv") and s.get("symbol"):
+                    symbols.append(str(s["symbol"]))
+
+        unique_symbols = sorted(set(symbols))
+
+        async def _load(sym: str) -> tuple[str, dict[str, Any]]:
+            return sym, await self._coordinator.fetcher.fetch_series(sym, tf)
+
+        pairs = await asyncio.gather(*(_load(sym) for sym in unique_symbols))
+        return web.json_response(
+            {
+                "range": tf,
+                "series": {sym: payload for sym, payload in pairs},
+            }
+        )
+
+

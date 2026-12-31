@@ -15,7 +15,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
 
-from .api import InvestmentAgentAISnapshotView, InvestmentAgentImportView
+from .api import (
+    InvestmentAgentAISnapshotView,
+    InvestmentAgentChartsView,
+    InvestmentAgentImportView,
+)
 from .const import (
     CONF_SCAN_INTERVAL,
     CONF_WEBHOOK_ID,
@@ -105,9 +109,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Bereits registriert (z. B. nach Reload)
             pass
 
-    # Authentifizierte KI-Endpunkte (/api/investment_agent/ai_snapshot & /import) registrieren
+    # Authentifizierte KI- & Chart-Endpunkte registrieren
     hass.http.register_view(InvestmentAgentAISnapshotView(coordinator))
     hass.http.register_view(InvestmentAgentImportView(coordinator))
+    hass.http.register_view(InvestmentAgentChartsView(coordinator))
 
     # Nabu-Casa-fähigen Webhook registrieren
     webhook_id: str | None = entry.data.get(CONF_WEBHOOK_ID)
