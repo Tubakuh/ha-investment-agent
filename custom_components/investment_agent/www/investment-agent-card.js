@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.7.1";
+const CARD_VERSION = "v1.8.0";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -778,6 +778,13 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         })
       : null;
 
+    const wlAdded = Array.isArray(kiAttrs.watchlist_added) ? kiAttrs.watchlist_added : [];
+    const wlRemoved = Array.isArray(kiAttrs.watchlist_removed) ? kiAttrs.watchlist_removed : [];
+    const rotParts = [];
+    if (wlAdded.length) rotParts.push(`+${wlAdded.length} neu`);
+    if (wlRemoved.length) rotParts.push(`−${wlRemoved.length} entf.`);
+    const rotTag = rotParts.length ? ` · Watchlist: ${rotParts.join(" / ")}` : "";
+
     const newsTag =
       kiNewsCount > 0
         ? ` · ${kiNewsCount} Live-News`
@@ -794,7 +801,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
            </div>
            <div class="ki-meta">
              <span>Takt: ${kiSched}</span>
-             <span>· Letzter KI-Abruf: <strong>${kiAge ? `${kiAge} (${kiLastRunClock})` : "noch kein Lauf"}</strong>${newsTag}</span>
+             <span>· Letzter KI-Abruf: <strong>${kiAge ? `${kiAge} (${kiLastRunClock})` : "noch kein Lauf"}</strong>${newsTag}${rotTag}</span>
            </div>
          </div>`
       : `<div class="ki-bar ki-setup">
@@ -1340,23 +1347,12 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
   _renderWatchlist() {
     const slots = this._getWatchlistSlots();
-    const activeCount = slots.filter((s) => s.aktiv).length;
+    const activeSlots = slots.filter((s) => s.aktiv);
+    const activeCount = activeSlots.length;
+    const freeCount = Math.max(0, 10 - activeCount);
 
-    const cards = slots
+    const cards = activeSlots
       .map((s) => {
-        if (!s.aktiv) {
-          return `
-            <div class="stock-card card-free">
-              <div class="sc-head">
-                <div class="sc-name muted">Slot #${s.slot} · Frei</div>
-                <span class="badge b-muted">Frei</span>
-              </div>
-              <div class="sc-sub" style="margin-top:8px">
-                Freier Echtzeit-Slot – belegbar per Chat oder Dienst <code>investment_agent.set_watchlist_slot</code>
-              </div>
-            </div>
-          `;
-        }
         const badge = this._badgeMeta(s.kategorie);
         const ser = this._getSeriesForItem(s);
         const d = s.tagesaenderung_prozent;
@@ -1408,14 +1404,14 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     return `
       <div class="toolbar">
         <div>
-          <div class="title">${this._config.title || "Watchlist – 10 Rotierende Slots"}</div>
-          <div class="subtitle">${activeCount} von 10 Slots aktiv · Zeitraum: <strong>${TF_LABELS[this._range]}</strong>${this._loadingRange ? " (lade …)" : ""}</div>
+          <div class="title">${this._config.title || "Watchlist – Dynamische Chancen"}</div>
+          <div class="subtitle">${activeCount}/10 aktiv · ${freeCount} frei (KI fügt automatisch hinzu & entfernt) · Zeitraum: <strong>${TF_LABELS[this._range]}</strong>${this._loadingRange ? " (lade …)" : ""}</div>
         </div>
         <div class="controls">
           ${this._renderTimeframeBar()}
         </div>
       </div>
-      <div class="card-grid">${cards || '<div class="empty">Noch keine Watchlist-Daten geladen.</div>'}</div>
+      <div class="card-grid">${cards || '<div class="empty">Aktuell keine aktiven Watchlist-Kandidaten – die KI füllt beim nächsten Prüflauf automatisch nach.</div>'}</div>
     `;
   }
 

@@ -77,7 +77,7 @@ VERBINDLICHE FACH- UND KONTROLLREGELN (V16.40 inkl. aller V16.38-Schutzregeln):
    - **CHANCEN NUTZEN STATT ÜBERVORSICHT:** Der mögliche realistische Gewinn ist entscheidend! Sobald eine Aktie, ein ETF oder eine Kryptowährung (BISON) ein überzeugendes Gewinnpotenzial (+12 % bis +30 %+) und ein klares Setup hat, sprich klar `KAUFEN`, `LIMIT-KAUF` oder `NACHKAUFEN` aus – warte NICHT aus übertriebener Vorsicht endlos auf weitere Bestätigungen!
    - Standardinvestition bis 500 € (max. 50 € geplanter Verlust), starke Top-Chance (oder Einzelaktie > 500 €) bis 1.000 € (max. 75 € geplanter Verlust).
    - ING Direkthandel: 4,90 € + 0,25 % je Order (max. 69,90 €), max. 4,0 % Roundtrip-Kostenquote + 0,5 % Spread-Reserve.
-   - **CRV-STRESSTEST (bei KAUFEN / LIMIT-KAUF / NACHKAUFEN):** Nenne `einstieg_eur`, `stop_eur` sowie 3 Kursziele (`ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`). Das **realistische** Netto-CRV muss mindestens `>= 1,5:1` (bei > 550 € Invest `>= 2,0:1`) betragen – entspricht ca. 2,2–2,8:1 brutto vor Gebühren.
+   - **CRV-STRESSTEST (bei KAUFEN / LIMIT-KAUF / NACHKAUFEN):** Nenne `einstieg_eur`, `stop_eur` sowie 3 Kursziele (`ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`). Ein Setup ist kaufbar ab **Brutto-CRV `>= 2,0:1`** (und positivem Nettogewinn `>= 25 €`, Netto-CRV `>= 1,2:1` bei 500 € bzw. `>= 1,4:1` bis 1.000 €).
    - **WIDERSTANDS- & LIMIT-CHECK:** Kursziele realistisch begründen; keine offensichtlich künstlichen Fantasie-Limits tief im freien Fall setzen.
    - **ZEITLICHE GÜLTIGKEIT:** Jedes Kauf-/Limit-Signal bekommt `gueltig_bis` (z. B. JJJJ-MM-TT, 5–10 Handelstage).
 7. 7 KLARE HANDLUNGEN + SCHUTZREGELN:
@@ -94,6 +94,11 @@ VERBINDLICHE FACH- UND KONTROLLREGELN (V16.40 inkl. aller V16.38-Schutzregeln):
    - Fasse die 1–4 relevantesten Markt-/Großaktionärs-/Krypto-Whale-Signale für das Portfolio kurz in `markt_und_whale_hinweise` zusammen.
    - Wenn aktuelle Börsen- oder Großaktionärs-News 1–3 wirklich überzeugende neue Chancen AUSSERHALB des aktuellen Depots/Watchlist zeigen, nenne sie in `neue_chancen` (`BEOBACHTEN` oder `KAUF PRÜFEN`).
 
+9. AUTOMATISCHE WATCHLIST-ROTATION (10 FELDER SELBSTSTÄNDIG VERWALTEN):
+   - Du pflegst die 10 Watchlist-Felder aktiv! **Eigene Depot-Positionen werden NIEMALS automatisch entfernt.**
+   - **`watchlist_rotations.entfernen`** (0–2 pro Lauf): Entferne Watchlist-Titel, deren These kaputt ist (z. B. Qualitätsscore < 68, Vertrauenskrise), die zu viel Doppel-Branchenrisiko erzeugen (z. B. 4× Luxus gleichzeitig) oder bereits im Depot liegen.
+   - **`watchlist_rotations.hinzufuegen`** (0–3 pro Lauf): Füge starke, aussichtsreiche neue Chancen (z. B. aus aktuellen Rohstoff-/Kupfer-/Gold-/KI-/Großaktionärs-/Krypto-Whale-News) mit **gültigem Yahoo-Finance-Ticker** (`symbol`, z. B. `NEM`, `FCX`, `GLEN.L`, `COPX`, `4COP.DE`, `UAA`, `SOL-EUR`) automatisch in freie Watchlist-Plätze ein! Achte auf Branchenvielfalt und handelbare Stückkurse (gern 15–250 €).
+
 ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen in ```json ... ```), ohne Fließtext davor oder danach. Schema:
 {
   "run_summary": "Kurze 1-2 Satz Zusammenfassung der wichtigsten Erkenntnisse heute",
@@ -104,13 +109,28 @@ ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen i
   "neue_chancen": [
     {
       "name": "Unternehmen / ETF",
-      "symbol": "optional Ticker",
+      "symbol": "Yahoo-Ticker",
       "isin": "optional ISIN oder leer",
       "thema": "z. B. Großaktionär / KI / Rohstoffe / Rebound",
       "einordnung": "BEOBACHTEN | KAUF PRÜFEN",
       "begruendung": "Knapper faktenbasierter Auslöser aus Tagesnews (max. 170 Zeichen)"
     }
   ],
+  "watchlist_rotations": {
+    "entfernen": [
+      {"name": "Exakter Watchlist-Name", "grund": "Kurzer Grund (z. B. Qualität < 68 / Doppel-Sektor)"}
+    ],
+    "hinzufuegen": [
+      {
+        "name": "Unternehmen / ETF / Coin",
+        "symbol": "Gültiges Yahoo-Finance-Symbol (z. B. NEM, FCX, GLEN.L, COPX)",
+        "isin": "optional ISIN oder leer",
+        "kategorie": "BEOBACHTEN | KAUF_PRUEFEN | LIMIT_KAUF | KAUFEN",
+        "begruendung": "Knappe Begründung aus Marktlage/News (max. 180 Zeichen)",
+        "bedingung": "Konkrete Einstiegs- oder Zielbedingung (max. 150 Zeichen)"
+      }
+    ]
+  },
   "verkaufen": [
     {"name": "...", "isin": "...", "handlung": "VERKAUFEN | TEILVERKAUFEN", "menge": 0, "limit_eur": 0.0, "wichtigkeit_prozent": 92, "begruendung": "..."}
   ],
@@ -564,6 +584,41 @@ def sanitize_ai_result(
         if len(clean_chancen) >= 3:
             break
 
+    rot_raw = raw.get("watchlist_rotations") if isinstance(raw.get("watchlist_rotations"), dict) else {}
+    rot_remove: list[dict[str, str]] = []
+    for rem in rot_raw.get("entfernen") or []:
+        if isinstance(rem, str) and rem.strip():
+            rot_remove.append({"name": rem.strip()[:60], "grund": "KI-Rotation"})
+        elif isinstance(rem, dict) and rem.get("name"):
+            rot_remove.append(
+                {
+                    "name": str(rem["name"]).strip()[:60],
+                    "grund": str(rem.get("grund") or "KI-Rotation").strip()[:140],
+                }
+            )
+        if len(rot_remove) >= 2:
+            break
+
+    rot_add: list[dict[str, Any]] = []
+    for add in rot_raw.get("hinzufuegen") or []:
+        if not isinstance(add, dict) or not add.get("name") or not add.get("symbol"):
+            continue
+        cat = str(add.get("kategorie") or "BEOBACHTEN").upper().strip()
+        if cat not in VALID_WL_CATEGORIES:
+            cat = "BEOBACHTEN"
+        rot_add.append(
+            {
+                "name": str(add["name"]).strip()[:60],
+                "symbol": str(add["symbol"]).strip()[:20],
+                "isin": str(add.get("isin") or "").strip()[:24],
+                "kategorie": cat,
+                "begruendung": str(add.get("begruendung") or "Automatisch aus Tages-/Whale-News ergänzt.").strip()[:200],
+                "bedingung": str(add.get("bedingung") or "Chart & Einstieg live beobachten.").strip()[:160],
+            }
+        )
+        if len(rot_add) >= 3:
+            break
+
     return {
         "agent_version": AGENT_VERSION,
         "run_id": f"GEMINI-V1640-{mode.upper()}-{now_tag}",
@@ -574,6 +629,10 @@ def sanitize_ai_result(
         or len(verified_kaufen) > 0,
         "markt_und_whale_hinweise": clean_hints,
         "neue_chancen": clean_chancen,
+        "watchlist_rotations": {
+            "entfernen": rot_remove,
+            "hinzufuegen": rot_add,
+        },
         "verkaufen": verkaufen,
         "kaufen": verified_kaufen,
         "schlussuebersicht": {
@@ -624,9 +683,9 @@ class GeminiInvestmentReviewer:
             p for p in (coord_data.get("positions") or {}).values() if p.get("aktiv")
         ]
         positions.sort(key=lambda x: -float(x.get("wert_eur") or 0))
-        watchlist = [
-            s for s in (coord_data.get("watchlist_slots") or []) if s.get("aktiv")
-        ]
+        all_wl = coord_data.get("watchlist_slots") or []
+        watchlist = [s for s in all_wl if s.get("aktiv")]
+        free_wl_slots = max(0, 10 - len(watchlist))
 
         support_by_name: dict[str, float | None] = {}
 
@@ -687,19 +746,14 @@ class GeminiInvestmentReviewer:
             wl_lines.append(w_item)
 
         mode_hint = (
-            "MODUS: AUSFÜHRLICHER PRÜFLAUF V16.40. Nutze alle Live-/Schlusskurse (1T, 1M, Seit Kauf getrennt), "
-            "echte Netto-Verkaufserlöse, RSI14/EMA20/20T-Tief/Volatilität, Portfolio-Grenzen, Makro-/Angst-Barometer, "
-            "globale Börsen-News, Großaktionärs-/Krypto-Whale-Signale und Titel-News (Chancen UND Risiken ausgewogen!). "
-            "Bewerte für die max. 16 wichtigsten Positionen (`position_updates`) und alle aktiven Watchlist-Slots (`watchlist_updates`) "
-            "sauber getrennt: `handlung`, `strategie`, `koenigs_score` (nur Aktien), `kernscore_80` (0–80, nur Aktien), "
-            "`datenabdeckung_prozent`, `smart_money_hinweis`, sowie bei Kauf-/Prüfkandidaten `einstieg_eur`, `stop_eur`, "
-            "3 Kursziele (`ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`) und `gueltig_bis`. "
-            "Liefere außerdem `markt_und_whale_hinweise` und bis zu 3 `neue_chancen` aus aktuellen Tages-/Whale-News."
+            f"MODUS: AUSFÜHRLICHER PRÜFLAUF V16.40 (GEWINNFOKUS + AUTO-WATCHLIST, aktuell {free_wl_slots} freie Watchlist-Plätze). "
+            "Nutze alle Live-/Schlusskurse, Netto-Erlöse, RSI14/EMA20/20T-Tief, Makro-Barometer, globale Börsen-News und Großaktionärs-/Krypto-Whale-Signale. "
+            "Bewerte Positionen (`position_updates`) und Watchlist (`watchlist_updates`), benenne klare Kauf-/Limit-/Nachkauf-Signale (inkl. BISON BTC/ETH) "
+            "und nutze `watchlist_rotations` aktiv: entferne 0–2 schwache/überflüssige Watchlist-Titel und füge 1–3 starke neue Trend-/Whale-Chancen mit gültigem Yahoo-Symbol hinzu!"
             if mode == "full"
-            else "MODUS: SCHLANKER FRÜHWARNLAUF V16.40. Prüfe 1T-/1M-Veränderungen, Seit-Kauf-Bilanz, echte Netto-Erlöse, "
-            "Portfolio-Grenzen, Makro-Barometer, globale Markt-News sowie Großaktionärs-/Krypto-Whale-Signale ausgewogen auf Chancen wie Risiken. "
-            "Aktualisiere in `position_updates` / `watchlist_updates` priorisierte oder neu geänderte Titel inkl. V16.40-Scores, Datenabdeckung & CRV-Stresstest "
-            "und fasse zentrale Makro-/Whale-Signale in `markt_und_whale_hinweise` sowie neue Ideen in `neue_chancen` zusammen."
+            else f"MODUS: SCHLANKER FRÜHWARNLAUF V16.40 (aktuell {free_wl_slots} freie Watchlist-Plätze). "
+            "Prüfe 1T-/1M-Bewegungen, Makro-Barometer, globale Markt-News sowie Großaktionärs-/Krypto-Whale-Signale auf konkrete Kauf-, Limit- und Verkaufssignale. "
+            "Nutze `watchlist_rotations` bei Bedarf, um schwache Watchlist-Titel zu entfernen und freie Slots mit Top-Chancen aus den Tagesnews zu füllen."
         )
 
         snapshot: dict[str, Any] = {
@@ -707,6 +761,7 @@ class GeminiInvestmentReviewer:
             "zeitpunkt_utc": datetime.now(timezone.utc).isoformat(),
             "depot_summen": coord_data.get("depot", {}),
             "portfolio_limits": coord_data.get("portfolio_limits", {}),
+            "freie_watchlist_slots": free_wl_slots,
             "makro_barometer": market_intel.get("makro") or {},
             "markt_news": GeminiInvestmentReviewer._compact_news(
                 (market_intel.get("markt_news") or [])[:12]

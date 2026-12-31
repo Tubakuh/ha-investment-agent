@@ -122,18 +122,22 @@ def compute_dynamic_position_sizing(
             return None
         tgt_val = round(best_qty * target, 2)
         sell_tgt_fee = estimate_ing_order_fee(tgt_val)
+        brutto_gewinn = (target - entry_eur) * best_qty
+        brutto_verlust = (entry_eur - stop_eur) * best_qty
         netto_gewinn = round(
-            (target - entry_eur) * best_qty
+            brutto_gewinn
             - best_metrics["kaufgebuehr_eur"]
             - sell_tgt_fee
             - best_metrics["spread_reserve_eur"],
             2,
         )
-        crv = round(netto_gewinn / best_metrics["geplanter_verlust_eur"], 2) if best_metrics["geplanter_verlust_eur"] > 0 else 0.0
+        crv_netto = round(netto_gewinn / best_metrics["geplanter_verlust_eur"], 2) if best_metrics["geplanter_verlust_eur"] > 0 else 0.0
+        crv_brutto = round(brutto_gewinn / brutto_verlust, 2) if brutto_verlust > 0 else 0.0
         return {
             "ziel_eur": round(target, 2),
             "netto_gewinn_eur": netto_gewinn,
-            "netto_crv": crv,
+            "netto_crv": crv_netto,
+            "brutto_crv": crv_brutto,
         }
 
     scen_kon = _calc_scenario(target_konservativ_eur)
@@ -141,28 +145,48 @@ def compute_dynamic_position_sizing(
     scen_opt = _calc_scenario(target_optimistisch_eur)
 
     crv_real = scen_real["netto_crv"] if scen_real else None
-    crv_gate_ok = bool(crv_real is not None and crv_real >= min_crv_req)
+    crv_brutto_real = scen_real["brutto_crv"] if scen_real else None
+    netto_gewinn_real = scen_real["netto_gewinn_eur"] if scen_real else None
+
+    # Faire Gewinn-Logik für 500-1.000 EUR ING-Tickets (verhindert Doppelbestrafung kleiner Orders):
+    # Gültig wenn Nettogewinn >= 25 EUR UND (Netto-CRV >= min_crv_req ODER Brutto-CRV >= 2.0 bei Netto-CRV >= 1.15)
+    min_crv_netto_fair = 1.4 if effective_max_invest > 550.0 else 1.2
+    crv_gate_ok = bool(
+        scen_real is not None
+        and netto_gewinn_real is not None
+        and netto_gewinn_real >= 25.0
+        and (
+            (crv_real is not None and crv_real >= min_crv_netto_fair)
+            or (
+                crv_brutto_real is not None
+                and crv_brutto_real >= 2.0
+                and crv_real is not None
+                and crv_real >= 1.15
+            )
+        )
+    )
 
     reasons: list[str] = []
     if not best_metrics["kosten_gate_ok"]:
         reasons.append(
             f"Roundtrip-Gebührenquote {best_metrics['roundtrip_kosten_prozent']:.2f} % > {max_cost_pct:.1f} % (Kurswert {best_metrics['kurswert_eur']:.2f} € zu klein)"
         )
-    if crv_real is not None and not crv_gate_ok:
+    if scen_real is not None and not crv_gate_ok:
         reasons.append(
-            f"Realistisches Netto-CRV {crv_real:.2f}:1 < {min_crv_req:.1f}:1 (inkl. Gebühren & {spread_buffer_pct:.1f} % Spread-Reserve)"
+            f"CRV/Gewinn zu schwach (Netto {crv_real:.2f}:1 / Brutto {crv_brutto_real:.2f}:1 / Nettogewinn {netto_gewinn_real:+.0f} €)"
         )
 
     best_metrics.update(
         {
-            "gueltig": best_metrics["kosten_gate_ok"] and (crv_gate_ok if crv_real is not None else True),
-            "min_crv_gefordert": min_crv_req,
+            "gueltig": best_metrics["kosten_gate_ok"] and (crv_gate_ok if scen_real is not None else True),
+            "min_crv_gefordert": min_crv_netto_fair,
             "crv_gate_ok": crv_gate_ok,
             "crv_konservativ": scen_kon["netto_crv"] if scen_kon else None,
             "crv_realistisch": crv_real,
+            "crv_brutto_realistisch": crv_brutto_real,
             "crv_optimistisch": scen_opt["netto_crv"] if scen_opt else None,
-            "netto_gewinn_realistisch_eur": scen_real["netto_gewinn_eur"] if scen_real else None,
-            "hinweis": "; ".join(reasons) if reasons else "Alle V16.40 Risiko- & Gebührengates erfüllt.",
+            "netto_gewinn_realistisch_eur": netto_gewinn_real,
+            "hinweis": "; ".join(reasons) if reasons else "Alle Risiko- & Gewinn-Gates erfüllt.",
         }
     )
     return best_metrics

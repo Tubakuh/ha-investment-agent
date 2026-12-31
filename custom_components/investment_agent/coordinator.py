@@ -157,6 +157,10 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     news_map=news_map,
                     market_intel=market_intel,
                 )
+                rot_added, rot_removed = await self._async_apply_watchlist_rotations(
+                    result.get("watchlist_rotations") or {},
+                    coord_data,
+                )
                 await self.hass.async_add_executor_job(self.storage.update_signals, result)
                 self.ai_status.update(
                     {
@@ -167,6 +171,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         "summary": result.get("run_summary"),
                         "sources_count": sources_count,
                         "news_count": news_count,
+                        "watchlist_added": rot_added,
+                        "watchlist_removed": rot_removed,
                         "last_error": None,
                     }
                 )
@@ -195,6 +201,126 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 self.async_update_listeners()
             return self.ai_status
+
+    async def _async_apply_watchlist_rotations(
+        self,
+        rotations: dict[str, Any],
+        coord_data: dict[str, Any],
+    ) -> tuple[list[str], list[str]]:
+        """Wendet KI-Watchlist-Rotationen sicher an (Entfernen schwacher Titel + Live-Verifikation neuer Ticker)."""
+        if not isinstance(rotations, dict):
+            return [], []
+
+        to_remove = rotations.get("entfernen") or []
+        to_add = rotations.get("hinzufuegen") or []
+        if not to_remove and not to_add:
+            return [], []
+
+        added_names: list[str] = []
+        removed_names: list[str] = []
+
+        wl_raw = await self.hass.async_add_executor_job(self.storage.load_watchlist)
+        slots: list[dict[str, Any]] = list(wl_raw.get("slots") or [])
+        while len(slots) < 10:
+            slots.append({"slot": len(slots) + 1, "aktiv": False, "name": "", "symbol": ""})
+
+        # Aktive Depot-Namen/-Symbole sammeln (keine Duplikate zur Watchlist hinzufügen)
+        active_pos_names = {
+            str(p.get("name") or "").strip().lower()
+            for p in (coord_data.get("positions") or {}).values()
+            if p.get("aktiv")
+        }
+        active_pos_syms = {
+            str(p.get("symbol") or "").strip().upper()
+            for p in (coord_data.get("positions") or {}).values()
+            if p.get("aktiv") and p.get("symbol")
+        }
+
+        # 1. Schwache / überholte Watchlist-Kandidaten automatisch entfernen (max. 2 pro Lauf)
+        for rem in to_remove[:2]:
+            rem_name = str(rem.get("name") or "").strip().lower()
+            if not rem_name:
+                continue
+            for s in slots:
+                if not s.get("aktiv"):
+                    continue
+                s_name = str(s.get("name") or "").strip().lower()
+                s_slug = str(s.get("slug") or "").strip().lower()
+                if rem_name in (s_name, s_slug):
+                    # Aktive Sofort-Kaufsignale schützen
+                    if str(s.get("kategorie") or "").upper() == "KAUFEN":
+                        continue
+                    slot_num = int(s["slot"])
+                    orig_name = str(s.get("name") or "")
+                    await self.hass.async_add_executor_job(
+                        lambda sn=slot_num: self.storage.set_watchlist_slot(
+                            slot=sn, name="", symbol=""
+                        )
+                    )
+                    s["aktiv"] = False
+                    s["name"] = ""
+                    s["symbol"] = ""
+                    removed_names.append(orig_name)
+                    _LOGGER.info("Watchlist Auto-Entfernt: %s (Slot %s) – %s", orig_name, slot_num, rem.get("grund"))
+                    break
+
+        # 2. Neue Chancen-Kandidaten live auf Yahoo Finance verifizieren und in freie Slots eintragen (max. 3)
+        existing_wl_names = {str(s.get("name") or "").strip().lower() for s in slots if s.get("aktiv")}
+        existing_wl_syms = {str(s.get("symbol") or "").strip().upper() for s in slots if s.get("aktiv")}
+
+        candidates: list[dict[str, Any]] = []
+        for add in to_add[:3]:
+            cname = str(add.get("name") or "").strip()
+            csym = str(add.get("symbol") or "").strip().upper()
+            if not cname or not csym:
+                continue
+            if cname.lower() in existing_wl_names or csym in existing_wl_syms:
+                continue
+            if cname.lower() in active_pos_names or csym in active_pos_syms:
+                continue
+            candidates.append(add)
+
+        free_slot_nums = [int(s["slot"]) for s in slots if not s.get("aktiv")]
+        if candidates and free_slot_nums:
+            cand_syms = [str(c["symbol"]).strip().upper() for c in candidates]
+            try:
+                live_quotes, _ = await self._fetcher.fetch_quotes(cand_syms)
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("Live-Verifikation neuer Watchlist-Ticker fehlgeschlagen: %s", err)
+                live_quotes = {}
+
+            for cand in candidates:
+                if not free_slot_nums:
+                    break
+                csym = str(cand["symbol"]).strip().upper()
+                q = live_quotes.get(csym)
+                if not q or not q.get("kurs_eur") or float(q["kurs_eur"]) <= 0:
+                    _LOGGER.info("Watchlist Auto-Hinzufügen übersprungen (Ticker %s nicht live verifiziert)", csym)
+                    continue
+                self._last_quotes[csym] = q
+                slot_num = free_slot_nums.pop(0)
+                cname = str(cand["name"]).strip()
+                cisin = str(cand.get("isin") or "").strip() or "ISIN nicht bestätigt"
+                ccat = str(cand.get("kategorie") or "BEOBACHTEN").upper().strip()
+                cbegr = str(cand.get("begruendung") or "").strip()
+                cbed = str(cand.get("bedingung") or "").strip()
+                await self.hass.async_add_executor_job(
+                    lambda sn=slot_num, nm=cname, sy=csym, isin=cisin, cat=ccat, bg=cbegr, bd=cbed: self.storage.set_watchlist_slot(
+                        slot=sn,
+                        name=nm,
+                        symbol=sy,
+                        isin=isin,
+                        kategorie=cat,
+                        begruendung=bg,
+                        bedingung=bd,
+                    )
+                )
+                added_names.append(f"{cname} ({csym})")
+                existing_wl_names.add(cname.lower())
+                existing_wl_syms.add(csym)
+                _LOGGER.info("Watchlist Auto-Hinzugefügt: %s (%s) in Slot %s", cname, csym, slot_num)
+
+        return added_names, removed_names
 
     def register_entity_sync_callback(
         self, callback: Callable[[dict[str, Any]], None]
