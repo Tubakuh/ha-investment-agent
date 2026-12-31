@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v2.0.0";
+const CARD_VERSION = "v2.0.1";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -847,7 +847,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
          </div>`
       : "";
 
-    const klumpenItems = over10.map((x) => `${this._escHtml(x.name)} ${Number(x.anteil_prozent).toLocaleString("de-DE", { maximumFractionDigits: 1 })} %`);
+    const klumpenItems = over10
+      .filter((x) => !/\betf\b/i.test(String(x.name || "")))
+      .map((x) => `${this._escHtml(x.name)} ${Number(x.anteil_prozent).toLocaleString("de-DE", { maximumFractionDigits: 1 })} %`);
     if (limits.krypto_limit_ok === false && limits.krypto_aktuell_prozent !== undefined) {
       klumpenItems.push(`Krypto ${Number(limits.krypto_aktuell_prozent).toLocaleString("de-DE", { maximumFractionDigits: 1 })} % (>15 %)`);
     }
@@ -870,7 +872,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
             <div class="rank-mid">
               <div class="rank-title">
-                <span class="strong">${r.name}</span>
+                <span class="strong">${this._renderNameLink(r)}</span>
                 ${this._isinBtn(r.isin)}
                 <span class="badge ${r.badgeCls}">${r.badge}</span>
                 ${r.restwert ? `<span class="tag-soft">Restwertregel</span>` : ""}
@@ -1051,6 +1053,59 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       .replace(/"/g, "&quot;");
   }
 
+  _buildGoogleSearchUrl(item) {
+    const rawName = String(item?.name || "").trim();
+    const sym = String(item?.symbol || "").trim();
+    const isin = String(item?.isin || "").trim();
+    const plattform = String(item?.plattform || "").toUpperCase();
+    const klasse = String(item?.anlageklasse || "").toLowerCase();
+    const isCrypto =
+      klasse === "krypto" ||
+      plattform === "BISON" ||
+      sym.toUpperCase().endsWith("-EUR") ||
+      sym.toUpperCase().endsWith("-USD") ||
+      /^(BTC|ETH|XRP|SOL|LINK|DOGE|POL|LTC|ADA)$/i.test(rawName);
+    const isEtf = klasse === "etf" || /\betf\b/i.test(rawName);
+
+    const cryptoFullNames = {
+      BTC: "Bitcoin",
+      ETH: "Ethereum",
+      XRP: "XRP Ripple",
+      SOL: "Solana",
+      LINK: "Chainlink",
+      DOGE: "Dogecoin",
+      POL: "Polygon POL",
+      LTC: "Litecoin",
+      ADA: "Cardano",
+    };
+
+    let q = "";
+    if (isCrypto) {
+      const full = cryptoFullNames[rawName.toUpperCase()] || rawName;
+      q = `${full} Kurs EUR`;
+    } else if (isEtf) {
+      const cleanIsin = isin && isin !== "ISIN nicht bestätigt" ? isin : "";
+      const etfSuffix = /\betf\b/i.test(rawName) ? "Kurs" : "ETF Kurs";
+      q = [rawName, cleanIsin, etfSuffix].filter(Boolean).join(" ");
+    } else {
+      const extra = rawName.length <= 4 && sym ? ` ${sym}` : "";
+      q = `${rawName}${extra} Aktie`;
+    }
+    return `https://www.google.com/search?hl=de&q=${encodeURIComponent(q)}`;
+  }
+
+  _renderNameLink(item, prefixHtml = "") {
+    const url = this._buildGoogleSearchUrl(item);
+    return `<a class="ext-name-link" href="${url}" target="_blank" rel="noopener noreferrer" data-ext-link="1" title="Bei Google öffnen (Chart & aktuelle Infos)">${prefixHtml}<span class="ext-name-txt">${this._escHtml(item?.name || "")}</span><span class="ext-ico" aria-hidden="true">↗</span></a>`;
+  }
+
+  _renderProChartLink(symbol) {
+    const sym = String(symbol || "").trim();
+    if (!sym) return "";
+    const url = `https://finance.yahoo.com/quote/${encodeURIComponent(sym)}/chart`;
+    return `<a class="mini-btn mini-link" href="${url}" target="_blank" rel="noopener noreferrer" data-ext-link="1" title="Interaktiver Profi-Chart (Kerzen, Indikatoren & Kennzahlen)">Chart ↗</a>`;
+  }
+
   _renderMarketIntelSection() {
     const st = this._hass?.states["sensor.investment_agent_markt_news"];
     const a = (st && st.attributes) || {};
@@ -1209,7 +1264,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 <div class="chance-card">
                   <div class="chance-head">
                     <div>
-                      <strong>${this._escHtml(c.name)}</strong>
+                      <strong>${this._renderNameLink(c)}</strong>
                       ${idTag ? `<div class="t-sub">${idTag}</div>` : ""}
                     </div>
                     <span class="badge ${badgeCls}">${this._escHtml(c.einordnung || "BEOBACHTEN")}</span>
@@ -1318,7 +1373,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                   return `
                     <tr data-entity="${p.entityId}">
                       <td>
-                        <div class="t-name">${p.name}</div>
+                        <div class="t-name">${this._renderNameLink(p)}</div>
                         <div class="t-sub">${p.plattform} · ${p.symbol} · ${p.markt_status || "Schlusskurs"} · ${p.depot_anteil_prozent || 0} %</div>
                       </td>
                       <td>${this._isinBtn(p.isin)}</td>
@@ -1408,7 +1463,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 <div class="stock-card ${cardPlCls} ${heatHighCls} ${cardSignalCls}" ${heatStyle} data-entity="${p.entityId}">
                   <div class="sc-head">
                     <div class="sc-id">
-                      <div class="sc-name">${p.name}</div>
+                      <div class="sc-name">${this._renderNameLink(p)}</div>
                       <div class="sc-meta">${mktInfo}</div>
                     </div>
                     <span class="badge ${isBuySignal ? "b-cyan" : isSellSignal ? "b-red" : badge.cls}">${p.aktion_label || badge.label}</span>
@@ -1434,11 +1489,14 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                   <div class="sc-foot">
                     ${this._isinBtn(p.isin)}
                     ${netTag}
-                    ${
-                      p.kursEntityId
-                        ? `<button class="mini-btn" data-more="${p.kursEntityId}">HA-History</button>`
-                        : ""
-                    }
+                    <div class="foot-actions">
+                      ${this._renderProChartLink(p.symbol)}
+                      ${
+                        p.kursEntityId
+                          ? `<button class="mini-btn" data-more="${p.kursEntityId}">HA-History</button>`
+                          : ""
+                      }
+                    </div>
                   </div>
                 </div>
               `;
@@ -1510,7 +1568,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           <div class="stock-card ${isWlBuy ? "signal-buy-blink" : ""}" data-entity="${s.entityId || ""}">
             <div class="sc-head">
               <div class="sc-id">
-                <div class="sc-name"><span class="slot-num">#${s.slot}</span> ${s.name}</div>
+                <div class="sc-name">${this._renderNameLink(s, `<span class="slot-num">#${s.slot}</span> `)}</div>
                 <div class="sc-meta">${s.symbol}</div>
               </div>
               <span class="badge ${isWlBuy ? "b-cyan" : badge.cls}">${badge.label}</span>
@@ -1533,7 +1591,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
             <div class="sc-foot">
               ${this._isinBtn(s.isin)}
-              <span class="sc-meta">HA-Historie aktiv</span>
+              <div class="foot-actions">
+                ${this._renderProChartLink(s.symbol)}
+                <span class="sc-meta">HA-Historie</span>
+              </div>
             </div>
           </div>
         `;
@@ -1882,7 +1943,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         }
         .chart-empty { font-size: 11px; color: var(--secondary-text-color); text-align: center; padding: 14px 0; }
         .sc-note { font-size: 11px; color: var(--secondary-text-color); line-height: 1.35; }
-        .sc-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--divider-color); }
+        .sc-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--divider-color); }
 
         .badge { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid currentColor; }
         .b-red { color: #ef4444; background: rgba(239,68,68,0.10); }
@@ -2174,6 +2235,41 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           border-color: var(--primary-color) !important;
           background: rgba(59,130,246,0.18) !important;
         }
+        .ext-name-link {
+          color: inherit;
+          text-decoration: none;
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          max-width: 100%;
+          min-width: 0;
+        }
+        .ext-name-txt {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          min-width: 0;
+        }
+        .ext-name-link:hover {
+          color: var(--primary-color);
+          text-decoration: underline;
+        }
+        .ext-ico {
+          font-size: 10px;
+          opacity: 0.55;
+          flex-shrink: 0;
+        }
+        .ext-name-link:hover .ext-ico { opacity: 1; }
+        .foot-actions {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+        }
+        .mini-link {
+          text-decoration: none;
+          display: inline-flex;
+          align-items: center;
+        }
       </style>
       <ha-card>${body}</ha-card>
     `;
@@ -2254,6 +2350,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     });
     this.shadowRoot.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.addEventListener("click", (e) => this._copyText(e, btn.getAttribute("data-copy")));
+    });
+    this.shadowRoot.querySelectorAll("[data-ext-link]").forEach((a) => {
+      a.addEventListener("click", (e) => e.stopPropagation());
     });
     this.shadowRoot.querySelectorAll("[data-more]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
