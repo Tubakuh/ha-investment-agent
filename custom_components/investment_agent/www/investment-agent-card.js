@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.6.0";
+const CARD_VERSION = "v1.6.1";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -1021,17 +1021,23 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
               const cardPlCls = isGain === true ? "card-pl-pos" : isGain === false ? "card-pl-neg" : "";
               const plBannerCls = isGain === true ? "pl-bar-pos" : isGain === false ? "pl-bar-neg" : "pl-bar-flat";
 
-              // Dynamische Heatmap-Farbintensität NUR für die äußere Karte (ab 80 % = tiefgrün / tiefrot)
+              // Dynamische Heatmap-Farbintensität NUR für die äußere Karte:
+              // Stark gespreizte Kurve (Math.pow(absPct / 80, 1.25)):
+              // ~3 % = fast neutral, ~25–40 % = mittel, ab 80 % = sattes Tiefgrün / Tiefrot
               let heatStyle = "";
+              let heatHighCls = "";
               if (hasPL && isGain !== null) {
                 const absPct = Math.abs(Number(p.rendite_prozent ?? 0));
-                const t = Math.min(1, Math.sqrt(absPct / 80));
-                const rgb = isGain ? "34, 197, 94" : "239, 68, 68";
-                const bgTop = (0.06 + t * 0.34).toFixed(3);
-                const bgBot = (0.03 + t * 0.22).toFixed(3);
-                const borderA = (0.35 + t * 0.62).toFixed(3);
-                const glow = t >= 0.45 ? `box-shadow: 0 0 ${Math.round(8 + t * 10)}px rgba(${rgb}, ${(0.08 + t * 0.16).toFixed(3)});` : "";
-                heatStyle = `style="border-color: rgba(${rgb}, ${borderA}); background: linear-gradient(180deg, rgba(${rgb}, ${bgTop}) 0%, rgba(${rgb}, ${bgBot}) 100%); ${glow}"`;
+                const t = Math.min(1, Math.pow(absPct / 80, 1.25));
+                const fillRgb = isGain ? "22, 163, 74" : "220, 38, 38";
+                const borderRgb = isGain ? "34, 197, 94" : "239, 68, 68";
+                const bgTop = (t * 0.62).toFixed(3);
+                const bgBot = (t * 0.42).toFixed(3);
+                const borderA = (0.20 + t * 0.80).toFixed(3);
+                const borderW = t >= 0.65 ? "border-width: 2px;" : "";
+                const glow = t >= 0.45 ? `box-shadow: 0 0 ${Math.round(10 + t * 14)}px rgba(${borderRgb}, ${(0.10 + t * 0.26).toFixed(3)});` : "";
+                if (t >= 0.55) heatHighCls = "card-heat-high";
+                heatStyle = `style="border-color: rgba(${borderRgb}, ${borderA}); ${borderW} background: linear-gradient(180deg, rgba(${fillRgb}, ${bgTop}) 0%, rgba(${fillRgb}, ${bgBot}) 100%), var(--secondary-background-color, rgba(127,127,127,0.07)); ${glow}"`;
               }
 
               const plText = hasPL
@@ -1047,7 +1053,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                   : "";
 
               return `
-                <div class="stock-card ${cardPlCls}" ${heatStyle} data-entity="${p.entityId}">
+                <div class="stock-card ${cardPlCls} ${heatHighCls}" ${heatStyle} data-entity="${p.entityId}">
                   <div class="sc-head">
                     <div class="sc-id">
                       <div class="sc-name">${p.name}</div>
@@ -1466,12 +1472,18 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           transition: border-color 0.15s ease, transform 0.15s ease;
         }
         .stock-card.card-pl-pos {
-          border-color: rgba(34,197,94,0.68);
-          background: linear-gradient(180deg, rgba(34,197,94,0.09) 0%, rgba(34,197,94,0.02) 100%);
+          border-color: rgba(34,197,94,0.35);
+          background: var(--secondary-background-color, rgba(127,127,127,0.07));
         }
         .stock-card.card-pl-neg {
-          border-color: rgba(239,68,68,0.68);
-          background: linear-gradient(180deg, rgba(239,68,68,0.09) 0%, rgba(239,68,68,0.02) 100%);
+          border-color: rgba(239,68,68,0.35);
+          background: var(--secondary-background-color, rgba(127,127,127,0.07));
+        }
+        .stock-card.card-heat-high .sc-meta,
+        .stock-card.card-heat-high .sc-sub,
+        .stock-card.card-heat-high .sc-note {
+          color: var(--primary-text-color);
+          opacity: 0.84;
         }
         .stock-card:hover { border-color: var(--primary-color); transform: translateY(-1px); }
         .card-free { opacity: 0.65; border-style: dashed; cursor: default; }
