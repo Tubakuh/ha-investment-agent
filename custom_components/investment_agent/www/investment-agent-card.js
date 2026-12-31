@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.5.0";
+const CARD_VERSION = "v1.5.1";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -962,6 +962,22 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
               const chartColor = isGain === true ? "#22c55e" : isGain === false ? "#ef4444" : null;
               const plBannerCls = isGain === true ? "pl-bar-pos" : isGain === false ? "pl-bar-neg" : "pl-bar-flat";
 
+              // Dynamische Heatmap-Farbintensität: je stärker Gewinn/Verlust (%), desto kräftiger die Füllung & der Rand
+              let heatStyle = "";
+              if (hasPL && isGain !== null) {
+                const absPct = Math.abs(Number(p.rendite_prozent ?? 0));
+                const t = Math.min(1, Math.sqrt(absPct / 65)); // 0..1 sanfte Kurve (z. B. 2% -> 0.18, 15% -> 0.48, 42% -> 0.80, 65%+ -> 1.0)
+                const rgb = isGain ? "34, 197, 94" : "239, 68, 68";
+                const bgTop = (0.06 + t * 0.30).toFixed(3);
+                const bgBot = (0.03 + t * 0.18).toFixed(3);
+                const borderA = (0.35 + t * 0.60).toFixed(3);
+                const chartBg = (0.05 + t * 0.22).toFixed(3);
+                const chartBorder = (0.40 + t * 0.55).toFixed(3);
+                const barBg = (0.12 + t * 0.24).toFixed(3);
+                const glow = t >= 0.45 ? `box-shadow: 0 0 ${Math.round(8 + t * 10)}px rgba(${rgb}, ${(0.08 + t * 0.16).toFixed(3)});` : "";
+                heatStyle = `style="border-color: rgba(${rgb}, ${borderA}); background: linear-gradient(180deg, rgba(${rgb}, ${bgTop}) 0%, rgba(${rgb}, ${bgBot}) 100%); ${glow} --pl-chart-bg: rgba(${rgb}, ${chartBg}); --pl-chart-border: rgba(${rgb}, ${chartBorder}); --pl-bar-bg: rgba(${rgb}, ${barBg});"`;
+              }
+
               const plText = hasPL
                 ? `${p.gewinn_verlust_eur !== null && p.gewinn_verlust_eur !== undefined ? this._fmtSignedEur(p.gewinn_verlust_eur) : ""}${p.rendite_prozent !== null && p.rendite_prozent !== undefined ? ` (${this._fmtPct(p.rendite_prozent)})` : ""}`
                 : "Einstand offen";
@@ -975,7 +991,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                   : "";
 
               return `
-                <div class="stock-card ${cardPlCls}" data-entity="${p.entityId}">
+                <div class="stock-card ${cardPlCls}" ${heatStyle} data-entity="${p.entityId}">
                   <div class="sc-head">
                     <div class="sc-id">
                       <div class="sc-name">${p.name}</div>
@@ -1406,8 +1422,8 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           font-variant-numeric: tabular-nums;
           border: 1px solid var(--divider-color);
         }
-        .pl-bar-pos { background: rgba(34,197,94,0.16); border-color: rgba(34,197,94,0.45); color: #22c55e; }
-        .pl-bar-neg { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.45); color: #ef4444; }
+        .pl-bar-pos { background: var(--pl-bar-bg, rgba(34,197,94,0.16)); border-color: var(--pl-chart-border, rgba(34,197,94,0.45)); color: #22c55e; }
+        .pl-bar-neg { background: var(--pl-bar-bg, rgba(239,68,68,0.16)); border-color: var(--pl-chart-border, rgba(239,68,68,0.45)); color: #ef4444; }
         .pl-bar-flat { background: rgba(127,127,127,0.08); color: var(--secondary-text-color); }
 
         .day-pill { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 3px 8px; border-radius: 8px; white-space: nowrap; }
@@ -1423,12 +1439,12 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           background: var(--card-background-color);
         }
         .sc-chart.chart-box-pos {
-          border-color: rgba(34,197,94,0.75);
-          background: rgba(34,197,94,0.06);
+          border-color: var(--pl-chart-border, rgba(34,197,94,0.75));
+          background: var(--pl-chart-bg, rgba(34,197,94,0.06));
         }
         .sc-chart.chart-box-neg {
-          border-color: rgba(239,68,68,0.75);
-          background: rgba(239,68,68,0.06);
+          border-color: var(--pl-chart-border, rgba(239,68,68,0.75));
+          background: var(--pl-chart-bg, rgba(239,68,68,0.06));
         }
         .sc-chart.chart-box-flat {
           border-color: var(--divider-color);
