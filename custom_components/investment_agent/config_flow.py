@@ -40,7 +40,7 @@ class InvestmentAgentConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(
         config_entry: config_entries.ConfigEntry,
     ) -> InvestmentAgentOptionsFlow:
-        return InvestmentAgentOptionsFlow(config_entry)
+        return InvestmentAgentOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -83,16 +83,13 @@ class InvestmentAgentConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class InvestmentAgentOptionsFlow(config_entries.OptionsFlow):
     """Konfigurieren-Dialog direkt in Home Assistant (für Gemini API-Key, Modell & Takt)."""
 
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        self._entry = config_entry
-
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
 
-        current = {**self._entry.data, **self._entry.options}
+        current = {**self.config_entry.data, **self.config_entry.options}
         schema = vol.Schema(
             {
                 vol.Required(

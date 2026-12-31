@@ -16,8 +16,8 @@ from typing import Any
 
 import aiohttp
 
-from .api import compute_basic_technicals
 from .const import DEFAULT_GEMINI_MODEL
+from .technicals import compute_basic_technicals
 
 _LOGGER = logging.getLogger(__name__)
 
