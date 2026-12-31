@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.5.1";
+const CARD_VERSION = "v1.5.2";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -916,7 +916,6 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                     (p.rendite_prozent !== null && p.rendite_prozent !== undefined);
                   const isGain = hasPL ? Number(p.gewinn_verlust_eur ?? p.rendite_prozent) >= 0 : null;
                   const plCls = isGain === true ? "pos" : isGain === false ? "neg" : "muted";
-                  const chartColor = isGain === true ? "#22c55e" : isGain === false ? "#ef4444" : null;
                   const kDigits = Number(p.kurs_eur) < 1 ? 4 : 2;
                   return `
                     <tr data-entity="${p.entityId}">
@@ -932,7 +931,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                         ${hasPL ? `${this._fmtSignedEur(p.gewinn_verlust_eur)}<div class="t-sub ${plCls}">${this._fmtPct(p.rendite_prozent)}</div>` : "—"}
                       </td>
                       <td class="r mono ${dCls}">${this._fmtPct(d)}</td>
-                      <td>${this._buildAreaChartSvg(ser, "t_" + p.slug, true, chartColor)}</td>
+                      <td>${this._buildAreaChartSvg(ser, "t_" + p.slug, true)}</td>
                       <td><span class="badge ${badge.cls}">${p.aktion_label || badge.label}</span></td>
                     </tr>`;
                 })
@@ -958,24 +957,19 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                 (p.rendite_prozent !== null && p.rendite_prozent !== undefined);
               const isGain = hasPL ? Number(p.gewinn_verlust_eur ?? p.rendite_prozent) >= 0 : null;
               const cardPlCls = isGain === true ? "card-pl-pos" : isGain === false ? "card-pl-neg" : "";
-              const chartBoxCls = isGain === true ? "chart-box-pos" : isGain === false ? "chart-box-neg" : "chart-box-flat";
-              const chartColor = isGain === true ? "#22c55e" : isGain === false ? "#ef4444" : null;
               const plBannerCls = isGain === true ? "pl-bar-pos" : isGain === false ? "pl-bar-neg" : "pl-bar-flat";
 
-              // Dynamische Heatmap-Farbintensität: je stärker Gewinn/Verlust (%), desto kräftiger die Füllung & der Rand
+              // Dynamische Heatmap-Farbintensität NUR für die äußere Karte (ab 80 % = tiefgrün / tiefrot)
               let heatStyle = "";
               if (hasPL && isGain !== null) {
                 const absPct = Math.abs(Number(p.rendite_prozent ?? 0));
-                const t = Math.min(1, Math.sqrt(absPct / 65)); // 0..1 sanfte Kurve (z. B. 2% -> 0.18, 15% -> 0.48, 42% -> 0.80, 65%+ -> 1.0)
+                const t = Math.min(1, Math.sqrt(absPct / 80));
                 const rgb = isGain ? "34, 197, 94" : "239, 68, 68";
-                const bgTop = (0.06 + t * 0.30).toFixed(3);
-                const bgBot = (0.03 + t * 0.18).toFixed(3);
-                const borderA = (0.35 + t * 0.60).toFixed(3);
-                const chartBg = (0.05 + t * 0.22).toFixed(3);
-                const chartBorder = (0.40 + t * 0.55).toFixed(3);
-                const barBg = (0.12 + t * 0.24).toFixed(3);
+                const bgTop = (0.06 + t * 0.34).toFixed(3);
+                const bgBot = (0.03 + t * 0.22).toFixed(3);
+                const borderA = (0.35 + t * 0.62).toFixed(3);
                 const glow = t >= 0.45 ? `box-shadow: 0 0 ${Math.round(8 + t * 10)}px rgba(${rgb}, ${(0.08 + t * 0.16).toFixed(3)});` : "";
-                heatStyle = `style="border-color: rgba(${rgb}, ${borderA}); background: linear-gradient(180deg, rgba(${rgb}, ${bgTop}) 0%, rgba(${rgb}, ${bgBot}) 100%); ${glow} --pl-chart-bg: rgba(${rgb}, ${chartBg}); --pl-chart-border: rgba(${rgb}, ${chartBorder}); --pl-bar-bg: rgba(${rgb}, ${barBg});"`;
+                heatStyle = `style="border-color: rgba(${rgb}, ${borderA}); background: linear-gradient(180deg, rgba(${rgb}, ${bgTop}) 0%, rgba(${rgb}, ${bgBot}) 100%); ${glow}"`;
               }
 
               const plText = hasPL
@@ -1009,12 +1003,12 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                   </div>
 
                   <div class="sc-pl-bar ${plBannerCls}">
-                    <span>Seit Kauf</span>
+                    <span class="muted">Seit Kauf</span>
                     <strong>${plText}</strong>
                   </div>
 
-                  <div class="sc-chart ${chartBoxCls}">
-                    ${this._buildAreaChartSvg(ser, "p_" + p.slug, false, chartColor)}
+                  <div class="sc-chart">
+                    ${this._buildAreaChartSvg(ser, "p_" + p.slug, false)}
                   </div>
 
                   <div class="sc-foot">
@@ -1038,7 +1032,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       <div class="toolbar">
         <div>
           <div class="title">${this._config.title || "Meine Positionen"}</div>
-          <div class="subtitle">${all.length} aktive Positionen · Rahmen & Chartfarbe = <strong>Seit Kauf (Grün/Rot)</strong> · Verlauf: <strong>${TF_LABELS[this._range]}</strong>${this._loadingRange ? " (lade …)" : ""}</div>
+          <div class="subtitle">${all.length} aktive Positionen · Karte = <strong>Seit Kauf</strong> · Chart = <strong>${TF_LABELS[this._range]}</strong>${this._loadingRange ? " (lade …)" : ""}</div>
         </div>
         <div class="controls">
           ${this._renderTimeframeBar()}
@@ -1418,36 +1412,26 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
         .sc-pl-bar {
           display: flex; justify-content: space-between; align-items: center; gap: 6px;
-          padding: 5px 9px; border-radius: 8px; font-size: 12px;
+          padding: 6px 10px; border-radius: 9px; font-size: 12px;
           font-variant-numeric: tabular-nums;
           border: 1px solid var(--divider-color);
+          background: var(--card-background-color);
         }
-        .pl-bar-pos { background: var(--pl-bar-bg, rgba(34,197,94,0.16)); border-color: var(--pl-chart-border, rgba(34,197,94,0.45)); color: #22c55e; }
-        .pl-bar-neg { background: var(--pl-bar-bg, rgba(239,68,68,0.16)); border-color: var(--pl-chart-border, rgba(239,68,68,0.45)); color: #ef4444; }
-        .pl-bar-flat { background: rgba(127,127,127,0.08); color: var(--secondary-text-color); }
+        .pl-bar-pos strong { color: #22c55e; }
+        .pl-bar-neg strong { color: #ef4444; }
+        .pl-bar-flat strong { color: var(--secondary-text-color); }
 
         .day-pill { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; padding: 3px 8px; border-radius: 8px; white-space: nowrap; }
-        .pill-pos { background: rgba(34,197,94,0.16); color: #22c55e; }
-        .pill-neg { background: rgba(239,68,68,0.16); color: #ef4444; }
-        .pill-flat { background: rgba(127,127,127,0.15); color: var(--secondary-text-color); }
+        .pill-pos { background: var(--card-background-color); border: 1px solid rgba(34,197,94,0.45); color: #22c55e; }
+        .pill-neg { background: var(--card-background-color); border: 1px solid rgba(239,68,68,0.45); color: #ef4444; }
+        .pill-flat { background: var(--card-background-color); border: 1px solid var(--divider-color); color: var(--secondary-text-color); }
 
         .sc-chart {
           margin-top: 2px;
           padding: 7px 8px 6px;
           border-radius: 10px;
-          border: 1.5px solid var(--divider-color);
+          border: 1px solid var(--divider-color);
           background: var(--card-background-color);
-        }
-        .sc-chart.chart-box-pos {
-          border-color: var(--pl-chart-border, rgba(34,197,94,0.75));
-          background: var(--pl-chart-bg, rgba(34,197,94,0.06));
-        }
-        .sc-chart.chart-box-neg {
-          border-color: var(--pl-chart-border, rgba(239,68,68,0.75));
-          background: var(--pl-chart-bg, rgba(239,68,68,0.06));
-        }
-        .sc-chart.chart-box-flat {
-          border-color: var(--divider-color);
         }
         .chart-top-meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; margin-bottom: 3px; }
         .tf-pill {
