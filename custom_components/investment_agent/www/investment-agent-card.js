@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.7.0";
+const CARD_VERSION = "v1.7.1";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -569,6 +569,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         badgeCls: "b-red",
         barColor: "#ef4444",
         accentCls: "accent-red",
+        signalCls: "signal-sell-pulse",
         wichtigkeit: Number(i.wichtigkeit_prozent ?? 96),
         name: i.name,
         isin: i.isin,
@@ -585,15 +586,16 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         side: "BUY",
         order: true,
         badge: i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF (V16.40)" : i.handlung === "NACHKAUFEN" ? "NACHKAUF (V16.40)" : "KAUFEN (V16.40)",
-        badgeCls: "b-green",
-        barColor: "#22c55e",
-        accentCls: "accent-green",
+        badgeCls: "b-cyan",
+        barColor: "#06b6d4",
+        accentCls: "accent-cyan",
+        signalCls: "signal-buy-blink",
         wichtigkeit: Number(i.wichtigkeit_prozent ?? 92),
         name: i.name,
         isin: i.isin,
         entityId: `sensor.inv_watch_${this._slug(i.name)}`,
         rightTop: i.limit_eur || i.einstieg_eur ? `Limit ${this._fmtEur(i.limit_eur || i.einstieg_eur)}` : this._fmtEur(i.kurs_eur),
-        rightSub: i.menge ? `${i.menge} Stk. (ING)` : "Freigegeben",
+        rightSub: i.menge ? `${i.menge} Stk.` : "Freigegeben",
         text: i.begruendung || "Verifizierte Kaufempfehlung nach V16.40.",
       })
     );
@@ -603,14 +605,16 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       const fallbackImp = !i.restwertregel
         ? Math.min(88, 64 + Math.min(18, Math.round(anteil * 1.6)))
         : Math.min(60, Math.max(38, 44 + Math.round(anteil * 8)));
+      const isStrongSell = i.kategorie === "VERKAUFEN" || i.kategorie === "TEILVERKAUFEN" || i.handlung === "VERKAUFEN" || i.handlung === "TEILVERKAUFEN";
       items.push({
         ...i,
         side: "SELL",
         order: false,
         badge: i.aktion_label || (i.handlung === "TEILVERKAUFEN" ? "Teilverkauf prüfen" : "Verkauf prüfen"),
-        badgeCls: "b-amber",
-        barColor: "#f59e0b",
-        accentCls: "accent-amber",
+        badgeCls: isStrongSell ? "b-red" : "b-amber",
+        barColor: isStrongSell ? "#ef4444" : "#f59e0b",
+        accentCls: isStrongSell ? "accent-red" : "accent-amber",
+        signalCls: isStrongSell ? "signal-sell-pulse" : "",
         wichtigkeit: Number(i.wichtigkeit_prozent ?? fallbackImp),
         name: i.name,
         isin: i.isin,
@@ -622,15 +626,17 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       });
     });
 
-    kp.forEach((i, idx) =>
+    kp.forEach((i, idx) => {
+      const isDirectBuy = i.kategorie === "LIMIT_KAUF" || i.kategorie === "KAUFEN" || i.handlung === "LIMIT-KAUF" || i.handlung === "KAUFEN";
       items.push({
         ...i,
         side: "BUY",
         order: false,
-        badge: i.kategorie === "LIMIT_KAUF" || i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF prüfen" : "Kauf prüfen",
-        badgeCls: i.kategorie === "LIMIT_KAUF" ? "b-green" : "b-blue",
-        barColor: i.kategorie === "LIMIT_KAUF" ? "#22c55e" : "#3b82f6",
-        accentCls: i.kategorie === "LIMIT_KAUF" ? "accent-green" : "accent-blue",
+        badge: i.kategorie === "LIMIT_KAUF" || i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF" : "Kauf prüfen",
+        badgeCls: isDirectBuy ? "b-cyan" : "b-blue",
+        barColor: isDirectBuy ? "#06b6d4" : "#3b82f6",
+        accentCls: isDirectBuy ? "accent-cyan" : "accent-blue",
+        signalCls: isDirectBuy ? "signal-buy-blink" : "",
         wichtigkeit: Number(i.wichtigkeit_prozent ?? Math.max(54, 74 - idx * 6)),
         name: i.name,
         isin: i.isin,
@@ -638,27 +644,29 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         rightTop: i.einstieg_eur ? `Limit ${this._fmtEur(i.einstieg_eur)}` : this._fmtEur(i.kurs_eur),
         rightSub: i.sizing?.stueck ? `${i.sizing.stueck} Stk. (${this._fmtEur(i.sizing.kurswert_eur, 0)})` : "Kandidat",
         text: i.bedingung || i.begruendung || "Bodenbildung & V16.40-Prüfung abwarten.",
-      })
-    );
+      });
+    });
 
-    wn.forEach((i) =>
+    wn.forEach((i) => {
+      const isAddBuy = i.handlung === "NACHKAUFEN" || i.kategorie === "NACHKAUFEN";
       items.push({
         ...i,
-        side: "RISK",
+        side: isAddBuy ? "BUY" : "RISK",
         order: false,
-        badge: i.aktion_label || "Risiko / Restwert",
-        badgeCls: "b-muted",
-        barColor: "#94a3b8",
-        accentCls: "accent-muted",
+        badge: isAddBuy ? "NACHKAUFEN" : (i.aktion_label || "Risiko / Restwert"),
+        badgeCls: isAddBuy ? "b-cyan" : "b-muted",
+        barColor: isAddBuy ? "#06b6d4" : "#94a3b8",
+        accentCls: isAddBuy ? "accent-cyan" : "accent-muted",
+        signalCls: isAddBuy ? "signal-buy-blink" : "",
         wichtigkeit: Number(i.wichtigkeit_prozent ?? (Number(i.wert_eur || 0) > 500 ? 55 : 35)),
         name: i.name,
         isin: i.isin,
         entityId: `sensor.inv_wert_${this._slug(i.name)}`,
         rightTop: this._fmtEur(i.wert_eur),
-        rightSub: "Halten (Sonderfall)",
+        rightSub: isAddBuy ? "Nachkauf-Signal" : "Halten (Sonderfall)",
         text: i.begruendung || "",
-      })
-    );
+      });
+    });
 
     items.sort((a, b) => b.wichtigkeit - a.wichtigkeit);
     return items;
@@ -706,10 +714,12 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       return true;
     });
 
+    const summarySignalCls =
+      vk.length > 0 ? "summary-active signal-sell-pulse" : kf.length > 0 ? "summary-buy signal-buy-blink" : "";
     const summaryBanner =
       vk.length > 0 || kf.length > 0
-        ? `<div class="summary-banner summary-active">
-             <strong>V16.40 Handlungsbedarf aktiv:</strong> ${vk.length} Verkaufs-Signal(e) · ${kf.length} verifiziertes Kauf-/Limit-Signal(e) – bitte Broker-Kurs & Details unten prüfen (keine automatische Order).
+        ? `<div class="summary-banner ${summarySignalCls}">
+             <strong>V16.40 Handlungsbedarf aktiv:</strong> ${vk.length} Verkaufs-Signal(e) · ${kf.length} Kauf-/Limit-Signal(e) – bitte Broker-Kurs & Details unten prüfen (keine automatische Order).
            </div>`
         : `<div class="summary-banner">
              <strong>Zusammenfassung:</strong> Aktuell <strong>0 freigegebene Sofort-Orders</strong> (weder sofort verkaufen noch sofort kaufen). Unten stehen alle <strong>${vp.length} Verkaufs- & ${kp.length} Kaufprüfungen</strong> sortiert nach <strong>Handlungs-Priorität (%)</strong>.
@@ -719,7 +729,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       ? visibleRanked
           .map(
             (r) => `
-          <div class="rank-row ${r.accentCls}" data-entity="${r.entityId}">
+          <div class="rank-row ${r.accentCls} ${r.signalCls || ""}" data-entity="${r.entityId}">
             <div class="rank-pct-box" title="Handlungs-Priorität (keine Gewinnwahrscheinlichkeit)">
               <div class="rank-prio-lbl">Priorität</div>
               <div class="rank-pct" style="color:${r.barColor}">${r.wichtigkeit} %</div>
@@ -845,11 +855,11 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
         <div class="hero-right">
           <div class="kpi-row">
-            <div class="kpi ${vk.length > 0 ? "kpi-red" : ""}">
+            <div class="kpi ${vk.length > 0 ? "kpi-red signal-sell-pulse" : ""}">
               <div class="kpi-num">${vk.length}</div>
               <div class="kpi-lbl">Verkaufen</div>
             </div>
-            <div class="kpi ${kf.length > 0 ? "kpi-green" : ""}">
+            <div class="kpi ${kf.length > 0 ? "kpi-cyan signal-buy-blink" : ""}">
               <div class="kpi-num">${kf.length}</div>
               <div class="kpi-lbl">Kaufen</div>
             </div>
@@ -1232,14 +1242,30 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                   ? `<span class="sc-meta" title="Geschätzter Nettoerlös nach ING/BISON-Gebühren">Netto ~${this._fmtEur(p.netto_verkauf_eur)}</span>`
                   : "";
 
+              const isSellSignal =
+                p.kategorie === "VERKAUFEN" ||
+                p.kategorie === "TEILVERKAUFEN" ||
+                p.handlung === "VERKAUFEN" ||
+                p.handlung === "TEILVERKAUFEN";
+              const isBuySignal =
+                p.kategorie === "KAUFEN" ||
+                p.kategorie === "NACHKAUFEN" ||
+                p.handlung === "KAUFEN" ||
+                p.handlung === "NACHKAUFEN";
+              const cardSignalCls = isSellSignal
+                ? "signal-sell-pulse"
+                : isBuySignal
+                ? "signal-buy-blink"
+                : "";
+
               return `
-                <div class="stock-card ${cardPlCls} ${heatHighCls}" ${heatStyle} data-entity="${p.entityId}">
+                <div class="stock-card ${cardPlCls} ${heatHighCls} ${cardSignalCls}" ${heatStyle} data-entity="${p.entityId}">
                   <div class="sc-head">
                     <div class="sc-id">
                       <div class="sc-name">${p.name}</div>
                       <div class="sc-meta">${mktInfo}</div>
                     </div>
-                    <span class="badge ${badge.cls}">${p.aktion_label || badge.label}</span>
+                    <span class="badge ${isBuySignal ? "b-cyan" : isSellSignal ? "b-red" : badge.cls}">${p.aktion_label || badge.label}</span>
                   </div>
 
                   <div class="sc-price-row">
@@ -1340,14 +1366,19 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         const mktSub = [s.exchange, s.markt_status || (s.live ? "Schlusskurs" : "Referenz")]
           .filter(Boolean)
           .join(" · ");
+        const isWlBuy =
+          s.kategorie === "KAUFEN" ||
+          s.kategorie === "LIMIT_KAUF" ||
+          s.handlung === "KAUFEN" ||
+          s.handlung === "LIMIT-KAUF";
         return `
-          <div class="stock-card" data-entity="${s.entityId || ""}">
+          <div class="stock-card ${isWlBuy ? "signal-buy-blink" : ""}" data-entity="${s.entityId || ""}">
             <div class="sc-head">
               <div class="sc-id">
                 <div class="sc-name"><span class="slot-num">#${s.slot}</span> ${s.name}</div>
                 <div class="sc-meta">${s.symbol}</div>
               </div>
-              <span class="badge ${badge.cls}">${badge.label}</span>
+              <span class="badge ${isWlBuy ? "b-cyan" : badge.cls}">${badge.label}</span>
             </div>
 
             <div class="sc-price-row">
@@ -1869,6 +1900,47 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           gap: 8px;
           font-size: 13px;
           color: var(--primary-text-color);
+        }
+
+        /* v1.7.1 Kauf-Signal = Türkis blinken · Verkauf-Signal = Rot pulsieren */
+        .kpi-cyan { border-color: #06b6d4; background: rgba(6,182,212,0.16); color: #22d3ee; }
+        .kpi-cyan .kpi-num { color: #22d3ee; }
+        .accent-cyan { border-left-color: #06b6d4; }
+        .b-cyan { color: #22d3ee; background: rgba(6,182,212,0.16); border-color: #06b6d4; }
+        .summary-buy { border-color: #06b6d4; background: rgba(6,182,212,0.12); }
+
+        @keyframes signalBuyBlink {
+          0%, 100% {
+            border-color: rgba(6, 182, 212, 1);
+            box-shadow: 0 0 22px rgba(6, 182, 212, 0.72), inset 0 0 18px rgba(20, 184, 166, 0.34);
+          }
+          50% {
+            border-color: rgba(6, 182, 212, 0.24);
+            box-shadow: 0 0 4px rgba(6, 182, 212, 0.12), inset 0 0 3px rgba(20, 184, 166, 0.06);
+          }
+        }
+        @keyframes signalSellPulse {
+          0%, 100% {
+            border-color: rgba(239, 68, 68, 0.55);
+            box-shadow: 0 0 6px rgba(239, 68, 68, 0.22), inset 0 0 4px rgba(220, 38, 38, 0.10);
+          }
+          50% {
+            border-color: rgba(239, 68, 68, 1);
+            box-shadow: 0 0 24px rgba(239, 68, 68, 0.78), inset 0 0 20px rgba(220, 38, 38, 0.36);
+          }
+        }
+        .signal-buy-blink {
+          border-width: 2px !important;
+          border-color: #06b6d4 !important;
+          animation: signalBuyBlink 1.3s ease-in-out infinite;
+        }
+        .signal-sell-pulse {
+          border-width: 2px !important;
+          border-color: #ef4444 !important;
+          animation: signalSellPulse 1.8s ease-in-out infinite;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .signal-buy-blink, .signal-sell-pulse { animation: none; }
         }
       </style>
       <ha-card>${body}</ha-card>

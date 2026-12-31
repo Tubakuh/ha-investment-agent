@@ -23,8 +23,8 @@ DEFAULT_MAX_LOSS_STANDARD_EUR = 50.0
 DEFAULT_MAX_LOSS_TOP_EUR = 75.0
 DEFAULT_MAX_ROUNDTRIP_COST_PCT = 4.0
 DEFAULT_SPREAD_BUFFER_PCT = 0.5
-DEFAULT_MIN_CRV_STANDARD = 2.0
-DEFAULT_MIN_CRV_TOP = 3.0
+DEFAULT_MIN_CRV_STANDARD = 1.5
+DEFAULT_MIN_CRV_TOP = 2.0
 
 
 def estimate_ing_order_fee(order_value_eur: float) -> float:
@@ -66,17 +66,24 @@ def compute_dynamic_position_sizing(
             "grund": "Ungültiger Einstiegs- oder Stoppkurs (Stopp muss unter Einstieg liegen).",
         }
 
+    # Wenn eine einzelne Qualitätsaktie > 500 € kostet (z. B. 550–950 €), automatisch 1.000-€-Stufe nutzen
+    effective_max_invest = max_invest_eur
+    effective_max_loss = max_loss_eur
+    if entry_eur + estimate_ing_order_fee(entry_eur) > effective_max_invest and entry_eur + estimate_ing_order_fee(entry_eur) <= DEFAULT_MAX_INVEST_TOP_EUR:
+        effective_max_invest = DEFAULT_MAX_INVEST_TOP_EUR
+        effective_max_loss = max(effective_max_loss, DEFAULT_MAX_LOSS_TOP_EUR)
+
     stop_dist_pct = round(((entry_eur - stop_eur) / entry_eur) * 100.0, 2)
-    min_crv_req = DEFAULT_MIN_CRV_TOP if max_invest_eur > 550.0 else DEFAULT_MIN_CRV_STANDARD
+    min_crv_req = DEFAULT_MIN_CRV_TOP if effective_max_invest > 550.0 else DEFAULT_MIN_CRV_STANDARD
 
     best_qty = 0
     best_metrics: dict[str, Any] | None = None
 
-    max_possible_qty = int(max_invest_eur // entry_eur)
+    max_possible_qty = int(effective_max_invest // entry_eur)
     for qty in range(1, max_possible_qty + 1):
         kurswert = round(qty * entry_eur, 2)
         buy_fee = estimate_ing_order_fee(kurswert)
-        if kurswert + buy_fee > max_invest_eur + 0.01:
+        if kurswert + buy_fee > effective_max_invest + 0.01:
             break
 
         sell_stop_val = round(qty * stop_eur, 2)
@@ -84,7 +91,7 @@ def compute_dynamic_position_sizing(
         spread_buf = round(kurswert * (spread_buffer_pct / 100.0), 2)
         geplanter_verlust = round((entry_eur - stop_eur) * qty + buy_fee + sell_stop_fee + spread_buf, 2)
 
-        if geplanter_verlust <= max_loss_eur + 0.01:
+        if geplanter_verlust <= effective_max_loss + 0.01:
             best_qty = qty
             rt_kosten_unver = round(2.0 * buy_fee, 2)
             rt_kosten_pct = round((rt_kosten_unver / kurswert) * 100.0, 2)
@@ -98,7 +105,7 @@ def compute_dynamic_position_sizing(
                 "spread_reserve_eur": spread_buf,
                 "stop_abstand_prozent": stop_dist_pct,
                 "geplanter_verlust_eur": geplanter_verlust,
-                "verlustlimit_eur": max_loss_eur,
+                "verlustlimit_eur": effective_max_loss,
                 "kosten_gate_ok": rt_kosten_pct <= max_cost_pct,
             }
 
@@ -107,7 +114,7 @@ def compute_dynamic_position_sizing(
             "gueltig": False,
             "stueck": 0,
             "stop_abstand_prozent": stop_dist_pct,
-            "grund": f"Keine ganzzahlige Stückzahl innerhalb {max_invest_eur:.0f} € Budget & {max_loss_eur:.0f} € Verlustlimit möglich.",
+            "grund": f"Keine ganzzahlige Stückzahl innerhalb {effective_max_invest:.0f} € Budget & {effective_max_loss:.0f} € Verlustlimit möglich.",
         }
 
     def _calc_scenario(target: float | None) -> dict[str, float] | None:

@@ -69,30 +69,30 @@ VERBINDLICHE FACH- UND KONTROLLREGELN (V16.40 inkl. aller V16.38-Schutzregeln):
    - `Kurzfristige Chance` (Tage–Wochen): Unternehmensqualität als Sicherheitsfilter, Fokus auf News, Katalysator & Charttechnik.
    - `Qualitäts-Rebound` (Wochen–Monate): hohe Unternehmensqualität, klare Unterbewertung/Sicherheitsmarge & mittel-/langfristiger Erholungsauslöser.
 5. GETRENNTE SCORES (NIEMALS vermischen, fehlende Daten NICHT erfinden!):
-   - `koenigs_score` (0–100, nur Aktien; für ETFs & Krypto IMMER `null`): orientiert an Max Ottes 10 Qualitätskriterien. Reguläre Aktien-Kaufempfehlungen erfordern `>= 70`.
+   - `koenigs_score` (0–100, nur Aktien; für ETFs & Krypto IMMER `null`): orientiert an Max Ottes 10 Qualitätskriterien. Reguläre Qualitätskäufe ab `>= 70`, dynamische Rebound-/Großaktionärs-Chancen ab `>= 65`.
    - `kernscore_80` (0–80, nur Aktien; für ETFs/Krypto `null`): Fundamentaldaten (20) + Katalysator (20) + Bewertung (15) + Zukunftsfähigkeit (15) + Charttechnik (10).
    - `smart_money_hinweis`: separates Zusatzsignal (Smart Money / Insiderkäufe). Trenne strikt zwischen echten aktuellen Aktienkäufen, historischer Beteiligung und konzerninternen Umstrukturierungen!
    - `datenabdeckung_prozent` (0–100): ehrliche Angabe, wie belastbar die verfügbaren Daten sind.
-6. DYNAMISCHE POSITIONSGRÖSSE, GEBÜHREN & 5 ANTI-SCHÖNRECHNEREI-REGELN:
-   - Standardinvestition bis 500 € (max. 50 € geplanter Verlust), Top-Chance bis 1.000 € (max. 75 € geplanter Verlust).
-   - ING Direkthandel: 4,90 € + 0,25 % je Order (max. 69,90 €). Roundtrip-Handelskostenquote darf MAXIMAL 4,0 % betragen (entspricht mind. 280 € Kurswert im ING-Direkthandel) PLUS 0,5 % Spread-/Slippage-Reserve.
-   - **CRV-STRESSTEST (Pflicht bei KAUFEN / LIMIT-KAUF / NACHKAUFEN):** Nenne immer `einstieg_eur`, `stop_eur` sowie 3 Kursziele: `ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`. Das **realistische** Netto-CRV (inkl. Gebühren & 0,5 % Spread-Reserve) muss `>= 2,0:1` (bei > 550 € Invest `>= 3,0:1`) sein! Nicht allein nach dem höchsten CRV urteilen, sondern Plausibilität & Widerstände prüfen.
-   - **WIDERSTANDSPRÜFUNG:** Erfordert ein Kursziel die Überwindung mehrerer starker Widerstände, muss dies ausdrücklich begründet sein – keine optimistischen Wunschziele als „realistisch“ tarnen!
-   - **KEINE KÜNSTLICHEN KAUFLIMITS:** Ein `LIMIT-KAUF` darf NICHT unterhalb einer wichtigen Unterstützung (z. B. 20T-/52W-Tief `tief_20`) gesetzt werden, nur um das CRV künstlich aufzubessern!
-   - **ZEITLICHE GÜLTIGKEIT:** Jedes Kauf-/Limit-Signal braucht `gueltig_bis` (z. B. JJJJ-MM-TT, 5–10 Handelstage).
+6. GEWINNFOKUS, DYNAMISCHE POSITIONSGRÖSSE & REALISTISCHE LEITPLANKEN:
+   - **CHANCEN NUTZEN STATT ÜBERVORSICHT:** Der mögliche realistische Gewinn ist entscheidend! Sobald eine Aktie, ein ETF oder eine Kryptowährung (BISON) ein überzeugendes Gewinnpotenzial (+12 % bis +30 %+) und ein klares Setup hat, sprich klar `KAUFEN`, `LIMIT-KAUF` oder `NACHKAUFEN` aus – warte NICHT aus übertriebener Vorsicht endlos auf weitere Bestätigungen!
+   - Standardinvestition bis 500 € (max. 50 € geplanter Verlust), starke Top-Chance (oder Einzelaktie > 500 €) bis 1.000 € (max. 75 € geplanter Verlust).
+   - ING Direkthandel: 4,90 € + 0,25 % je Order (max. 69,90 €), max. 4,0 % Roundtrip-Kostenquote + 0,5 % Spread-Reserve.
+   - **CRV-STRESSTEST (bei KAUFEN / LIMIT-KAUF / NACHKAUFEN):** Nenne `einstieg_eur`, `stop_eur` sowie 3 Kursziele (`ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`). Das **realistische** Netto-CRV muss mindestens `>= 1,5:1` (bei > 550 € Invest `>= 2,0:1`) betragen – entspricht ca. 2,2–2,8:1 brutto vor Gebühren.
+   - **WIDERSTANDS- & LIMIT-CHECK:** Kursziele realistisch begründen; keine offensichtlich künstlichen Fantasie-Limits tief im freien Fall setzen.
+   - **ZEITLICHE GÜLTIGKEIT:** Jedes Kauf-/Limit-Signal bekommt `gueltig_bis` (z. B. JJJJ-MM-TT, 5–10 Handelstage).
 7. 7 KLARE HANDLUNGEN + SCHUTZREGELN:
-   - Positionen: `VERKAUFEN`, `TEILVERKAUFEN`, `HALTEN`, `NACHKAUFEN` (nur nach unabhängiger Qualitätsprüfung `>= 70`, intakter These & Einzelanteil < 10 % – NIEMALS blind in Verlust-Restwerte!).
-   - Watchlist: `KAUFEN`, `LIMIT-KAUF` (nur wenn alle Gates inkl. realistischem CRV & Unterstützung passen), `ABWARTEN` (konkreten Grund & Auslösebedingung nennen).
+   - Positionen: `VERKAUFEN`, `TEILVERKAUFEN`, `HALTEN`, `NACHKAUFEN` (bei starker Qualität/Trend oder überzeugendem antizyklischem Setup, Einzelanteil < 10 % – NIEMALS in Insolvenz-/Verlust-Restwerte!).
+   - Watchlist: `KAUFEN`, `LIMIT-KAUF`, `ABWARTEN` (bei Abwarten immer konkreten Auslösekurs nennen).
    - **RESTWERTREGEL & ECHTE NETTOERLÖSE:** Nutze `verkauf_gebuehr_eur` und `netto_verkauf_eur` (ING 4,90 € + 0,25 %; BISON Spread ~1,25 % BTC/ETH bzw. ~1,75 % Altcoins). Behaupte NIEMALS, Gebühren würden den Erlös übersteigen, wenn `netto_verkauf_eur > 0` ist. Bei kleinem Restwert & geringem Portfoliorisiko bleibt `RESTWERT_HALTEN` zulässig.
-   - **KRYPTO (BISON) & ETF:** Eigenständig nach Trend, Volatilität, Portfolio-Kryptoquote (Limit <= 15 %) bzw. Kern-ETF-Rolle bewerten – keine Aktien-Scores erzwingen.
+   - **KRYPTO (BISON) & ETF AKTIV PRÜFEN:** Eigenständig nach Trend (EMA20/RSI), Crypto Fear & Greed Index, Whale-/ETF-Flows und Kryptoquote (Limit <= 15 %) bewerten! Wenn z. B. Crypto F&G im Angst-Bereich liegt und BTC/ETH Stärke zeigt (bei Kryptoquote < 15 %), darf klar `KAUFEN` oder `NACHKAUFEN` (mit Bruchstück-Betrag 250–500 €) empfohlen werden!
    - **PRIORITÄT (`wichtigkeit_prozent`, 1–100 = Handlungs-Priorität, NICHT Gewinnwahrscheinlichkeit):** 90–100 akut, 70–89 hoch, 45–69 mittel, 10–44 ruhig.
-   - **RUHE-REGEL:** `notify_required` nur `true` bei materiell neuer kritischer Warnung oder vollständig verifizierter Order-Freigabe.
+   - **RUHE-REGEL:** `notify_required` nur `true` bei materiell neuer kritischer Warnung oder konkreter Kauf-/Verkaufsempfehlung.
 
 8. GLOBALE MARKT-NEWS, MAKRO, GROSSAKTIONÄRE & KRYPTO-WHALES:
    - Berücksichtige `makro_barometer` (VIX, US 10J-Zins, EUR/USD, Kupfer/Gold/Öl, Crypto Fear & Greed), `markt_news` und `grossaktionaere_und_whales` (SEC 13D >5 %, DE Stimmrechtsmitteilungen / Directors' Dealings, US Insider / 13F, Krypto-Whales & ETF-Zu-/Abflüsse).
    - Trenne bei Großaktionären & Whales strikt zwischen frischen Käufen/Verkäufen (SEC 13D, Form 4, Stimmrechtsmeldung, ETF-Flow), verzögerten 13F-Quartalsbeständen und internen Umstrukturierungen.
    - Fasse die 1–4 relevantesten Markt-/Großaktionärs-/Krypto-Whale-Signale für das Portfolio kurz in `markt_und_whale_hinweise` zusammen.
-   - Wenn aktuelle Börsen- oder Großaktionärs-News 1–3 wirklich überzeugende neue Chancen AUSSERHALB des aktuellen Depots/Watchlist zeigen, nenne sie in `neue_chancen` (immer nur `BEOBACHTEN` oder `KAUF PRÜFEN`, niemals ungeprüftes Kaufen).
+   - Wenn aktuelle Börsen- oder Großaktionärs-News 1–3 wirklich überzeugende neue Chancen AUSSERHALB des aktuellen Depots/Watchlist zeigen, nenne sie in `neue_chancen` (`BEOBACHTEN` oder `KAUF PRÜFEN`).
 
 ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen in ```json ... ```), ohne Fließtext davor oder danach. Schema:
 {
@@ -245,8 +245,80 @@ def _opt_int_range(val: Any, lo: int, hi: int) -> int | None:
         return None
 
 
-def _attach_v1640_sizing(entry: dict[str, Any], raw: dict[str, Any], *, is_top: bool = False) -> dict[str, Any] | None:
-    """Verifiziert Einstieg/Stopp/3-Ziele deterministisch über die V16.40 Risk-Engine."""
+CRYPTO_NAMES = {"BTC", "BITCOIN", "ETH", "ETHEREUM", "XRP", "SOL", "SOLANA", "LINK", "CHAINLINK", "LTC", "LITECOIN", "ADA", "DOGE", "POL", "AVAX"}
+
+
+def _is_crypto_item(name: str, raw: dict[str, Any]) -> bool:
+    n_up = (name or "").upper().strip()
+    isin = str(raw.get("isin") or "").upper().strip()
+    plat = str(raw.get("plattform") or "").upper().strip()
+    return plat == "BISON" or n_up in CRYPTO_NAMES or isin in ("KRYPTO", "CRYPTO") or any(
+        n_up.startswith(c + " ") or n_up.endswith("-EUR") or n_up.endswith("-USD") for c in CRYPTO_NAMES
+    )
+
+
+def _compute_crypto_bison_sizing(
+    name: str,
+    entry_eur: float,
+    stop_eur: float,
+    *,
+    max_invest_eur: float = 500.0,
+    max_loss_eur: float = 50.0,
+    target_konservativ_eur: float | None = None,
+    target_realistisch_eur: float | None = None,
+    target_optimistisch_eur: float | None = None,
+) -> dict[str, Any]:
+    """Berechnet Bruchstück-Sizing & echten BISON-Spread (1,25 % BTC/ETH, 1,75 % Altcoins)."""
+    spread_rate = 0.0125 if any(k in name.upper() for k in ("BTC", "BITCOIN", "ETH", "ETHEREUM")) else 0.0175
+    stop_dist_rate = (entry_eur - stop_eur) / entry_eur
+    rt_spread_rate = 2.0 * spread_rate
+    # Investition begrenzt durch max_invest_eur & geplantes Verlustlimit
+    loss_rate = stop_dist_rate + rt_spread_rate
+    invest = min(max_invest_eur, round(max_loss_eur / loss_rate, 2)) if loss_rate > 0 else max_invest_eur
+    invest = max(100.0, round(invest, 2))
+    qty = round(invest / entry_eur, 6)
+    geplanter_verlust = round(invest * loss_rate, 2)
+    min_crv_req = 2.0 if invest > 550.0 else 1.5
+
+    def _crv(tgt: float | None) -> tuple[float | None, float | None]:
+        if tgt is None or tgt <= entry_eur:
+            return None, None
+        gain_rate = (tgt - entry_eur) / entry_eur - rt_spread_rate
+        netto = round(invest * gain_rate, 2)
+        crv = round(netto / geplanter_verlust, 2) if geplanter_verlust > 0 else 0.0
+        return crv, netto
+
+    crv_k, _ = _crv(target_konservativ_eur)
+    crv_r, netto_r = _crv(target_realistisch_eur)
+    crv_o, _ = _crv(target_optimistisch_eur)
+    crv_ok = bool(crv_r is not None and crv_r >= min_crv_req)
+    return {
+        "gueltig": crv_ok if crv_r is not None else True,
+        "stueck": qty,
+        "kurswert_eur": invest,
+        "kaufgebuehr_eur": round(invest * spread_rate, 2),
+        "gesamtinvest_eur": invest,
+        "roundtrip_kosten_eur": round(invest * rt_spread_rate, 2),
+        "roundtrip_kosten_prozent": round(rt_spread_rate * 100.0, 2),
+        "spread_reserve_eur": 0.0,
+        "stop_abstand_prozent": round(stop_dist_rate * 100.0, 2),
+        "geplanter_verlust_eur": geplanter_verlust,
+        "verlustlimit_eur": max_loss_eur,
+        "kosten_gate_ok": True,
+        "min_crv_gefordert": min_crv_req,
+        "crv_gate_ok": crv_ok,
+        "crv_konservativ": crv_k,
+        "crv_realistisch": crv_r,
+        "crv_optimistisch": crv_o,
+        "netto_gewinn_realistisch_eur": netto_r,
+        "hinweis": "BISON Bruchstück-Sizing inkl. Spread erfüllt." if (crv_ok or crv_r is None) else f"BISON Netto-CRV {crv_r:.2f}:1 < {min_crv_req:.1f}:1",
+    }
+
+
+def _attach_v1640_sizing(
+    entry: dict[str, Any], raw: dict[str, Any], *, name: str = "", is_top: bool = False
+) -> dict[str, Any] | None:
+    """Verifiziert Einstieg/Stopp/3-Ziele deterministisch über die Risk-Engine (ING Aktien + BISON Krypto)."""
     einstieg = _opt_float(raw.get("einstieg_eur") or raw.get("limit_eur"))
     stop = _opt_float(raw.get("stop_eur"))
     zk = _opt_float(raw.get("ziel_konservativ_eur"))
@@ -269,15 +341,28 @@ def _attach_v1640_sizing(entry: dict[str, Any], raw: dict[str, Any], *, is_top: 
 
     max_inv = 1000.0 if is_top or float(raw.get("max_invest_eur") or 500) > 550 else 500.0
     max_loss = 75.0 if max_inv > 550 else 50.0
-    sizing = compute_dynamic_position_sizing(
-        einstieg,
-        stop,
-        max_invest_eur=max_inv,
-        max_loss_eur=max_loss,
-        target_konservativ_eur=zk,
-        target_realistisch_eur=zr,
-        target_optimistisch_eur=zo,
-    )
+    item_name = name or str(raw.get("name") or "")
+    if _is_crypto_item(item_name, raw):
+        sizing = _compute_crypto_bison_sizing(
+            item_name,
+            einstieg,
+            stop,
+            max_invest_eur=max_inv,
+            max_loss_eur=max_loss,
+            target_konservativ_eur=zk,
+            target_realistisch_eur=zr,
+            target_optimistisch_eur=zo,
+        )
+    else:
+        sizing = compute_dynamic_position_sizing(
+            einstieg,
+            stop,
+            max_invest_eur=max_inv,
+            max_loss_eur=max_loss,
+            target_konservativ_eur=zk,
+            target_realistisch_eur=zr,
+            target_optimistisch_eur=zo,
+        )
     entry["sizing"] = sizing
     if sizing.get("crv_konservativ") is not None:
         entry["crv_konservativ"] = sizing["crv_konservativ"]
@@ -371,23 +456,23 @@ def sanitize_ai_result(
         if upd.get("bedingung"):
             entry["bedingung"] = str(upd["bedingung"])[:180]
 
-        sizing = _attach_v1640_sizing(entry, upd)
-        # Anti-Schönrechnerei-Guardrail für Watchlist LIMIT_KAUF / KAUFEN
+        sizing = _attach_v1640_sizing(entry, upd, name=str(name))
+        # Realistisches Sicherheits-Guardrail für Watchlist LIMIT_KAUF / KAUFEN
         if entry.get("kategorie") in ("KAUFEN", "LIMIT_KAUF"):
             tief_20 = support_by_name.get(str(name))
             einstieg = entry.get("einstieg_eur")
-            if entry.get("kategorie") == "LIMIT_KAUF" and tief_20 and einstieg and einstieg < tief_20 * 0.995:
+            if entry.get("kategorie") == "LIMIT_KAUF" and tief_20 and einstieg and einstieg < tief_20 * 0.96:
                 entry["kategorie"] = "KAUF_PRUEFEN"
                 entry["handlung"] = "ABWARTEN"
                 entry["begruendung"] = (
-                    f"[V16.40 Guardrail] Limit {einstieg:.2f} € unter 20T-Tief {tief_20:.2f} € -> erst Stabilisierung abwarten. "
+                    f"[Guardrail] Limit {einstieg:.2f} € deutlich unter 20T-Tief {tief_20:.2f} €. "
                     + str(entry.get("begruendung") or "")
                 )[:240]
             elif sizing and not sizing.get("gueltig"):
                 entry["kategorie"] = "KAUF_PRUEFEN"
                 entry["handlung"] = "ABWARTEN"
                 entry["begruendung"] = (
-                    f"[V16.40 Gate] {sizing.get('hinweis')} " + str(entry.get("begruendung") or "")
+                    f"[CRV-Gate] {sizing.get('hinweis')} " + str(entry.get("begruendung") or "")
                 )[:240]
 
         if entry:
@@ -395,7 +480,7 @@ def sanitize_ai_result(
 
     verkaufen = [x for x in (raw.get("verkaufen") or []) if isinstance(x, dict) and x.get("name")]
 
-    # Deterministisches V16.40-Gate für freigegebene Kauf- / Limit-Kauf-Signale
+    # Realistisches V16.40-Gate für freigegebene Kauf- / Limit-Kauf- / Nachkauf-Signale
     verified_kaufen: list[dict[str, Any]] = []
     for item in raw.get("kaufen") or []:
         if not isinstance(item, dict) or not item.get("name"):
@@ -410,14 +495,14 @@ def sanitize_ai_result(
             k_entry["kernscore_80"] = k80
             k_entry["kernscore_100"] = int(round((k80 / 80.0) * 100.0))
 
-        sizing = _attach_v1640_sizing(k_entry, k_entry)
+        sizing = _attach_v1640_sizing(k_entry, k_entry, name=name_str)
         fail_reason: str | None = None
-        if ks is not None and ks < 70:
-            fail_reason = f"Qualitätsscore {ks}/100 < 70"
+        if ks is not None and ks < 65:
+            fail_reason = f"Qualitätsscore {ks}/100 < 65"
         elif sizing is None:
-            fail_reason = "Fehlende/ungültige Einstiegs- & Stoppkurse für V16.40-CRV-Stresstest"
+            fail_reason = "Fehlende/ungültige Einstiegs- & Stoppkurse für CRV-Check"
         elif not sizing.get("gueltig"):
-            fail_reason = str(sizing.get("hinweis") or "V16.40 Risiko-/Gebührengate nicht erfüllt")
+            fail_reason = str(sizing.get("hinweis") or "Risiko-/Gebührengate nicht erfüllt")
         else:
             tief_20 = support_by_name.get(name_str)
             einstieg = k_entry.get("einstieg_eur")
@@ -425,9 +510,9 @@ def sanitize_ai_result(
                 str(k_entry.get("handlung") or "").upper() == "LIMIT-KAUF"
                 and tief_20
                 and einstieg
-                and einstieg < tief_20 * 0.995
+                and einstieg < tief_20 * 0.96
             ):
-                fail_reason = f"Künstliches Limit {einstieg:.2f} € unter 20T-Unterstützung {tief_20:.2f} €"
+                fail_reason = f"Limit {einstieg:.2f} € deutlich unter 20T-Unterstützung {tief_20:.2f} €"
 
         if fail_reason:
             # Automatisch auf KAUF_PRUEFEN zurückstufen statt ungeprüftes Kaufsignal
@@ -436,14 +521,14 @@ def sanitize_ai_result(
             wl_entry["handlung"] = "ABWARTEN"
             wl_entry["wichtigkeit_prozent"] = _clamp_pct(k_entry.get("wichtigkeit_prozent"), 72)
             wl_entry["begruendung"] = (
-                f"[V16.40 zurückgestuft: {fail_reason}] " + str(k_entry.get("begruendung") or "")
+                f"[Zurückgestuft: {fail_reason}] " + str(k_entry.get("begruendung") or "")
             )[:240]
             if sizing:
                 wl_entry["sizing"] = sizing
                 wl_entry["crv_realistisch"] = sizing.get("crv_realistisch")
             continue
 
-        # Bestätigtes Signal mit exakt berechneter ING-Stückzahl anreichern
+        # Bestätigtes Signal mit exakt berechneter Stückzahl (ING ganzzahlig / BISON Bruchstück) anreichern
         if sizing and sizing.get("stueck"):
             k_entry["menge"] = sizing["stueck"]
             k_entry["limit_eur"] = k_entry.get("einstieg_eur")
