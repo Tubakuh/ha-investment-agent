@@ -15,11 +15,13 @@ CONF_SCAN_INTERVAL = "scan_interval"
 CONF_WEBHOOK_ID = "webhook_id"
 CONF_WEBHOOK_LOCAL_ONLY = "webhook_local_only"
 
-# Gemini KI-Automatik (v1.3.0)
+# Gemini KI-Automatik & Chat-Link (v1.3.0 / v1.4.0)
 CONF_GEMINI_API_KEY = "gemini_api_key"
 CONF_GEMINI_MODEL = "gemini_model"
 CONF_AI_SCHEDULE = "ai_schedule"
 CONF_AI_GOOGLE_SEARCH = "ai_google_search"
+CONF_FREE_NEWS = "ai_free_news"
+CONF_CHAT_URL = "chat_url"
 
 DEFAULT_SCAN_INTERVAL_MINUTES = 15
 MIN_SCAN_INTERVAL_MINUTES = 5

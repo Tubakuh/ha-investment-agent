@@ -228,7 +228,12 @@ class GeminiInvestmentReviewer:
         self._session = session
 
     @staticmethod
-    def _build_user_prompt(coord_data: dict[str, Any], mode: str) -> str:
+    def _build_user_prompt(
+        coord_data: dict[str, Any],
+        mode: str,
+        news_map: dict[str, list[dict[str, str]]] | None = None,
+    ) -> str:
+        news_map = news_map or {}
         positions = [
             p for p in (coord_data.get("positions") or {}).values() if p.get("aktiv")
         ]
@@ -240,48 +245,53 @@ class GeminiInvestmentReviewer:
         pos_lines = []
         for p in positions:
             tech = compute_basic_technicals(p.get("sparkline_30d") or [])
-            pos_lines.append(
-                {
-                    "name": p["name"],
-                    "symbol": p["symbol"],
-                    "isin": p["isin"],
-                    "klasse": p["anlageklasse"],
-                    "wert_eur": p["wert_eur"],
-                    "anteil_pct": p["depot_anteil_prozent"],
-                    "kurs_eur": p["kurs_eur"],
-                    "heute_pct": p["tagesaenderung_prozent"],
-                    "rsi14": tech["rsi14"],
-                    "ema20": tech["ema20"],
-                    "aktueller_status": p["kategorie"],
-                    "restwertregel": p["restwertregel"],
-                }
-            )
+            item: dict[str, Any] = {
+                "name": p["name"],
+                "symbol": p["symbol"],
+                "isin": p["isin"],
+                "klasse": p["anlageklasse"],
+                "wert_eur": p["wert_eur"],
+                "anteil_pct": p["depot_anteil_prozent"],
+                "kurs_eur": p["kurs_eur"],
+                "heute_pct": p["tagesaenderung_prozent"],
+                "rsi14": tech["rsi14"],
+                "ema20": tech["ema20"],
+                "status": p["kategorie"],
+                "restwert": p["restwertregel"],
+            }
+            if p["name"] in news_map:
+                item["news"] = news_map[p["name"]]
+            pos_lines.append(item)
 
         wl_lines = []
         for w in watchlist:
             tech = compute_basic_technicals(w.get("sparkline_30d") or [])
-            wl_lines.append(
-                {
-                    "slot": w["slot"],
-                    "name": w["name"],
-                    "symbol": w["symbol"],
-                    "isin": w["isin"],
-                    "kurs_eur": w["kurs_eur"],
-                    "heute_pct": w["tagesaenderung_prozent"],
-                    "rsi14": tech["rsi14"],
-                    "ema20": tech["ema20"],
-                    "aktueller_status": w["kategorie"],
-                }
-            )
+            w_item: dict[str, Any] = {
+                "slot": w["slot"],
+                "name": w["name"],
+                "symbol": w["symbol"],
+                "isin": w["isin"],
+                "kurs_eur": w["kurs_eur"],
+                "heute_pct": w["tagesaenderung_prozent"],
+                "rsi14": tech["rsi14"],
+                "ema20": tech["ema20"],
+                "status": w["kategorie"],
+            }
+            if w["name"] in news_map:
+                w_item["news"] = news_map[w["name"]]
+            wl_lines.append(w_item)
 
         mode_hint = (
-            "MODUS: AUSFÜHRLICHER PRÜFLAUF V16.38. Prüfe ALLE Bestände und aktiven Watchlist-Titel "
-            "einzeln inklusive aktueller Nachrichten, Risiken, Restwertregel, Königsanalyse-Score (nur Aktien) "
-            "und vergib aktuelle `wichtigkeit_prozent` (1–100) für alle Prüf-/Risiko-/Kandidaten-Titel."
+            "MODUS: AUSFÜHRLICHER PRÜFLAUF V16.38. Nutze die mitgelieferten Live-Kurse, "
+            "RSI14/EMA20 und aktuellen News-Schlagzeilen. Gib in `position_updates` mindestens alle "
+            "Verkauf-prüfen-, Risiko-/Restwert- sowie auffälligen Titel (max. 16 wichtigste Einträge, "
+            "unauffällige Haltepositionen kompakt belassen) mit aktueller `wichtigkeit_prozent` (1–100) "
+            "und Königsanalyse-Score (nur Aktien) zurück, sowie alle aktiven Watchlist-Slots in `watchlist_updates`."
             if mode == "full"
-            else "MODUS: SCHLANKER FRÜHWARNLAUF V16.37. Prüfe auf wesentliche neue Risiken, "
-            "starke Kursbewegungen, Finanzierungs-/Insolvenz-News und neue Kauf-/Verkaufs-Trigger. "
-            "Aktualisiere vor allem geänderte oder priorisierte Titel."
+            else "MODUS: SCHLANKER FRÜHWARNLAUF V16.37. Prüfe Live-Kurse, Tagesbewegungen und die "
+            "mitgelieferten aktuellen News auf neue Risiken, Finanzierungs-/Insolvenzwarnungen oder "
+            "starke Rebound-Signale. Aktualisiere in `position_updates` / `watchlist_updates` vor allem "
+            "priorisierte oder neu geänderte Titel."
         )
 
         snapshot = {
@@ -290,7 +300,7 @@ class GeminiInvestmentReviewer:
             "positionen": pos_lines,
             "watchlist_slots": wl_lines,
         }
-        return f"{mode_hint}\n\nAKTUELLE LIVE-DATEN AUS HOME ASSISTANT:\n{json.dumps(snapshot, ensure_ascii=False)}"
+        return f"{mode_hint}\n\nAKTUELLE LIVE-DATEN & NEWS AUS HOME ASSISTANT:\n{json.dumps(snapshot, ensure_ascii=False)}"
 
     async def run_review(
         self,
@@ -300,6 +310,7 @@ class GeminiInvestmentReviewer:
         use_google_search: bool,
         coord_data: dict[str, Any],
         mode: str = "slim",
+        news_map: dict[str, list[dict[str, str]]] | None = None,
     ) -> tuple[dict[str, Any], int]:
         """Ruft die Gemini REST-API auf und liefert (sanitized_payload, grounding_sources_count)."""
         if not api_key or not api_key.strip():
@@ -307,17 +318,23 @@ class GeminiInvestmentReviewer:
 
         model_name = (model or DEFAULT_GEMINI_MODEL).strip()
         url = GEMINI_API_URL.format(model=model_name)
-        user_prompt = self._build_user_prompt(coord_data, mode)
+        user_prompt = self._build_user_prompt(coord_data, mode, news_map=news_map)
+
+        gen_cfg: dict[str, Any] = {
+            "maxOutputTokens": 12288,
+        }
+        # Bei Gemini 3.8 / 4 / Helium Denkaufwand sinnvoll begrenzen, damit kein Timeout entsteht
+        if any(tag in model_name for tag in ("gemini-3", "gemini-4", "helium")):
+            gen_cfg["thinkingConfig"] = {
+                "thinkingLevel": "low" if mode == "slim" else "medium"
+            }
 
         body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT_V1638}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {
-                "maxOutputTokens": 16384,
-            },
+            "generationConfig": gen_cfg,
         }
         if use_google_search:
-            # WICHTIG: Bei aktivem google_search KEIN responseMimeType='application/json' setzen (führt sonst zu HTTP 400).
             body["tools"] = [{"google_search": {}}]
         else:
             body["generationConfig"]["responseMimeType"] = "application/json"
@@ -331,7 +348,7 @@ class GeminiInvestmentReviewer:
             url,
             json=body,
             headers=headers,
-            timeout=aiohttp.ClientTimeout(total=120),
+            timeout=aiohttp.ClientTimeout(total=180),
         ) as resp:
             raw_text = await resp.text()
             if resp.status != 200:
@@ -345,7 +362,12 @@ class GeminiInvestmentReviewer:
 
         cand = candidates[0]
         parts = (cand.get("content") or {}).get("parts") or []
-        combined_text = "\n".join(str(p.get("text") or "") for p in parts if p.get("text"))
+        # Nur echte Antwort-Parts (keine thought-Parts) zusammenführen
+        combined_text = "\n".join(
+            str(p.get("text") or "")
+            for p in parts
+            if p.get("text") and not p.get("thought")
+        )
 
         grounding_meta = cand.get("groundingMetadata") or {}
         chunks = grounding_meta.get("groundingChunks") or []

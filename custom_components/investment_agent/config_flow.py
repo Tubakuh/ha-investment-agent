@@ -16,6 +16,8 @@ from .const import (
     AI_SCHEDULES,
     CONF_AI_GOOGLE_SEARCH,
     CONF_AI_SCHEDULE,
+    CONF_CHAT_URL,
+    CONF_FREE_NEWS,
     CONF_GEMINI_API_KEY,
     CONF_GEMINI_MODEL,
     CONF_SCAN_INTERVAL,
@@ -69,19 +71,31 @@ class InvestmentAgentConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                 ),
                 vol.Optional(CONF_GEMINI_MODEL, default=DEFAULT_GEMINI_MODEL): selector.SelectSelector(
-                    selector.SelectSelectorConfig(options=GEMINI_MODELS, mode=selector.SelectSelectorMode.DROPDOWN)
+                    selector.SelectSelectorConfig(
+                        options=GEMINI_MODELS,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                        custom_value=True,
+                    )
                 ),
                 vol.Optional(CONF_AI_SCHEDULE, default=AI_SCHEDULE_MARKET_HOURLY): selector.SelectSelector(
-                    selector.SelectSelectorConfig(options=AI_SCHEDULES, translation_key="ai_schedule")
+                    selector.SelectSelectorConfig(
+                        options=AI_SCHEDULES,
+                        translation_key="ai_schedule",
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
                 ),
-                vol.Optional(CONF_AI_GOOGLE_SEARCH, default=True): bool,
+                vol.Optional(CONF_FREE_NEWS, default=True): bool,
+                vol.Optional(CONF_AI_GOOGLE_SEARCH, default=False): bool,
+                vol.Optional(CONF_CHAT_URL, default=""): selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
+                ),
             }
         )
         return self.async_show_form(step_id="user", data_schema=schema)
 
 
 class InvestmentAgentOptionsFlow(config_entries.OptionsFlow):
-    """Konfigurieren-Dialog direkt in Home Assistant (für Gemini API-Key, Modell & Takt)."""
+    """Konfigurieren-Dialog direkt in Home Assistant (Gemini API-Key, Free-News, Takt & Chat-Link)."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -126,9 +140,19 @@ class InvestmentAgentOptionsFlow(config_entries.OptionsFlow):
                     )
                 ),
                 vol.Required(
-                    CONF_AI_GOOGLE_SEARCH,
-                    default=bool(current.get(CONF_AI_GOOGLE_SEARCH, True)),
+                    CONF_FREE_NEWS,
+                    default=bool(current.get(CONF_FREE_NEWS, True)),
                 ): bool,
+                vol.Required(
+                    CONF_AI_GOOGLE_SEARCH,
+                    default=bool(current.get(CONF_AI_GOOGLE_SEARCH, False)),
+                ): bool,
+                vol.Optional(
+                    CONF_CHAT_URL,
+                    default=str(current.get(CONF_CHAT_URL, "")),
+                ): selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
+                ),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

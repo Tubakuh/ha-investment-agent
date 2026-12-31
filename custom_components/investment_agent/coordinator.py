@@ -18,13 +18,14 @@ from .const import (
 )
 from .gemini_agent import GeminiInvestmentReviewer
 from .market_data import MarketDataFetcher
+from .news_fetcher import FreeNewsFetcher
 from .storage import LocalInvestmentStorage
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Kombiniert lokale Bestands-/Signaldaten mit Live-Marktdaten in EUR und Gemini-KI."""
+    """Kombiniert lokale Bestands-/Signaldaten mit Live-Marktdaten in EUR, Free-News und Gemini-KI."""
 
     def __init__(
         self,
@@ -35,7 +36,9 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         gemini_api_key: str = "",
         gemini_model: str = DEFAULT_GEMINI_MODEL,
         ai_schedule: str = AI_SCHEDULE_MANUAL,
-        ai_google_search: bool = True,
+        ai_google_search: bool = False,
+        ai_free_news: bool = True,
+        chat_url: str = "",
     ) -> None:
         super().__init__(
             hass,
@@ -47,12 +50,15 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.storage = storage
         self.fetcher = MarketDataFetcher(session)
         self._fetcher = self.fetcher
+        self._news_fetcher = FreeNewsFetcher(session)
         self._reviewer = GeminiInvestmentReviewer(session)
         self._ai_lock = asyncio.Lock()
         self._gemini_api_key = (gemini_api_key or "").strip()
         self._gemini_model = (gemini_model or DEFAULT_GEMINI_MODEL).strip()
         self._ai_schedule = ai_schedule or AI_SCHEDULE_MANUAL
         self._ai_google_search = bool(ai_google_search)
+        self._ai_free_news = bool(ai_free_news)
+        self.chat_url = (chat_url or "").strip()
         self.ai_status: dict[str, Any] = {
             "state": "Bereit" if self._gemini_api_key else "API-Key fehlt",
             "running": False,
@@ -60,23 +66,26 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "model": self._gemini_model,
             "schedule": self._ai_schedule,
             "google_search": self._ai_google_search,
+            "free_news_enabled": self._ai_free_news,
+            "chat_url": self.chat_url,
             "last_run": None,
             "last_mode": None,
             "summary": None,
             "sources_count": 0,
+            "news_count": 0,
             "last_error": None,
         }
         self._dynamic_entity_callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._last_quotes: dict[str, dict[str, Any]] = {}
 
     async def async_run_ai_review(self, mode: str = "slim") -> dict[str, Any]:
-        """Führt einen V16.37/V16.38-Prüflauf über Gemini aus und schreibt das Ergebnis ins Dashboard."""
+        """Führt einen V16.37/V16.38-Prüflauf inkl. kostenloser Live-News über Gemini aus."""
         if not self._gemini_api_key:
             self.ai_status.update(
                 {
                     "state": "API-Key fehlt",
                     "running": False,
-                    "last_error": "Bitte Gemini API-Key unter Einstellungen -> Geräte & Dienste -> Investment-Agent -> Konfigurieren eintragen.",
+                    "last_error": "Bitte Gemini API-Key unter Einstellungen -> Geräte & Dienste -> Investment-Agent -> Zahnrad eintragen.",
                 }
             )
             self.async_update_listeners()
@@ -88,7 +97,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         async with self._ai_lock:
             self.ai_status.update(
                 {
-                    "state": "Prüft mit Gemini …",
+                    "state": "Lädt Live-News & prüft mit Gemini …" if self._ai_free_news else "Prüft mit Gemini …",
                     "running": True,
                     "last_mode": mode,
                     "last_error": None,
@@ -98,12 +107,40 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             try:
                 if not self.data:
                     await self.async_refresh()
+
+                coord_data = self.data or {}
+                news_map: dict[str, list[dict[str, str]]] = {}
+                news_count = 0
+                if self._ai_free_news:
+                    # Kostenlose Live-News für alle aktiven Positionen & Watchlist-Kandidaten
+                    instruments: list[tuple[str, str]] = [
+                        (p["name"], p.get("symbol") or "")
+                        for p in (coord_data.get("positions") or {}).values()
+                        if p.get("aktiv")
+                    ] + [
+                        (w["name"], w.get("symbol") or "")
+                        for w in (coord_data.get("watchlist_slots") or [])
+                        if w.get("aktiv")
+                    ]
+                    news_map, news_count = await self._news_fetcher.fetch_batch(
+                        instruments, max_per_item=2
+                    )
+
+                self.ai_status.update(
+                    {
+                        "state": f"Gemini prüft ({news_count} Live-News) …" if news_count else "Prüft mit Gemini …",
+                        "news_count": news_count,
+                    }
+                )
+                self.async_update_listeners()
+
                 result, sources_count = await self._reviewer.run_review(
                     api_key=self._gemini_api_key,
                     model=self._gemini_model,
                     use_google_search=self._ai_google_search,
-                    coord_data=self.data or {},
+                    coord_data=coord_data,
                     mode=mode,
+                    news_map=news_map,
                 )
                 await self.hass.async_add_executor_job(self.storage.update_signals, result)
                 self.ai_status.update(
@@ -114,18 +151,31 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         "last_mode": mode,
                         "summary": result.get("run_summary"),
                         "sources_count": sources_count,
+                        "news_count": news_count,
                         "last_error": None,
                     }
                 )
                 await self.async_request_refresh()
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.warning("Gemini-Prüflauf fehlgeschlagen: %s", err)
+            except asyncio.TimeoutError:
+                _LOGGER.warning("Gemini-Prüflauf Zeitüberschreitung (>180s)")
                 self.ai_status.update(
                     {
                         "state": "Fehler",
                         "running": False,
                         "last_run": datetime.now(timezone.utc).isoformat(),
-                        "last_error": str(err)[:240],
+                        "last_error": "Zeitüberschreitung (>180s). Tipp: Modell gemini-3.8-flash testen.",
+                    }
+                )
+                self.async_update_listeners()
+            except Exception as err:  # noqa: BLE001
+                err_msg = str(err).strip() or f"{type(err).__name__}"
+                _LOGGER.warning("Gemini-Prüflauf fehlgeschlagen: %s", err_msg)
+                self.ai_status.update(
+                    {
+                        "state": "Fehler",
+                        "running": False,
+                        "last_run": datetime.now(timezone.utc).isoformat(),
+                        "last_error": err_msg[:240],
                     }
                 )
                 self.async_update_listeners()

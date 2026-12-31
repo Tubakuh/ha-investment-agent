@@ -31,6 +31,8 @@ from .const import (
     AI_SCHEDULE_TWICE_DAILY,
     CONF_AI_GOOGLE_SEARCH,
     CONF_AI_SCHEDULE,
+    CONF_CHAT_URL,
+    CONF_FREE_NEWS,
     CONF_GEMINI_API_KEY,
     CONF_GEMINI_MODEL,
     CONF_SCAN_INTERVAL,
@@ -144,7 +146,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     gemini_key = str(cfg.get(CONF_GEMINI_API_KEY, "")).strip()
     gemini_model = str(cfg.get(CONF_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)).strip()
     ai_schedule = str(cfg.get(CONF_AI_SCHEDULE, AI_SCHEDULE_MARKET_HOURLY))
-    ai_google_search = bool(cfg.get(CONF_AI_GOOGLE_SEARCH, True))
+    ai_google_search = bool(cfg.get(CONF_AI_GOOGLE_SEARCH, False))
+    ai_free_news = bool(cfg.get(CONF_FREE_NEWS, True))
+    chat_url = str(cfg.get(CONF_CHAT_URL, "")).strip()
 
     coordinator = InvestmentAgentCoordinator(
         hass,
@@ -154,6 +158,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         gemini_model=gemini_model,
         ai_schedule=ai_schedule,
         ai_google_search=ai_google_search,
+        ai_free_news=ai_free_news,
+        chat_url=chat_url,
     )
     await coordinator.async_config_entry_first_refresh()
     hass.data[DOMAIN][entry.entry_id] = coordinator

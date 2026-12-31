@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v1.3.0";
+const CARD_VERSION = "v1.4.0";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -36,6 +36,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       title: "",
       hide_hold_default: false,
       view: "cards",
+      chat_url: "",
     };
     this._filter = "ALL";
     this._ovFilter = "ALL";
@@ -45,9 +46,27 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     this._sort = "prio";
     this._range = "1m";
     this._loadingRange = false;
-    this._seriesCache = {}; // range -> { symbol: { points, start_ts, end_ts, change_pct } }
+    this._seriesCache = {};
     this._refreshing = false;
     this._lastSig = "";
+    this._ageTimer = null;
+  }
+
+  connectedCallback() {
+    if (this._config.mode === "overview" && !this._ageTimer) {
+      this._ageTimer = setInterval(() => {
+        if (this._config.mode === "overview" && this._hass) {
+          this._render();
+        }
+      }, 30000);
+    }
+  }
+
+  disconnectedCallback() {
+    if (this._ageTimer) {
+      clearInterval(this._ageTimer);
+      this._ageTimer = null;
+    }
   }
 
   setConfig(config) {
@@ -56,9 +75,17 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       title: config.title || "",
       hide_hold_default: Boolean(config.hide_hold_default),
       view: config.view || "cards",
+      chat_url: config.chat_url || "",
     };
     this._showHold = !this._config.hide_hold_default;
     this._view = this._config.view;
+    if (this._config.mode === "overview" && !this._ageTimer) {
+      this._ageTimer = setInterval(() => {
+        if (this._config.mode === "overview" && this._hass) {
+          this._render();
+        }
+      }, 30000);
+    }
     this._render();
   }
 
@@ -245,6 +272,21 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       return d.toLocaleDateString("de-DE", { month: "short", year: "2-digit" });
     }
     return d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" });
+  }
+
+  _fmtElapsed(isoStr) {
+    if (!isoStr) return "noch nie";
+    const ts = new Date(isoStr).getTime();
+    if (Number.isNaN(ts)) return "unbekannt";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (diffSec < 60) return "gerade eben";
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `vor ${mins} Min.`;
+    const hrs = Math.floor(mins / 60);
+    const remMin = mins % 60;
+    if (hrs < 24) return remMin > 0 ? `vor ${hrs} Std. ${remMin} Min.` : `vor ${hrs} Std.`;
+    const days = Math.floor(hrs / 24);
+    return `vor ${days} Tag${days === 1 ? "" : "en"}`;
   }
 
   _slug(name) {
@@ -613,7 +655,13 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const kiRunning = Boolean(kiAttrs.running);
     const kiHasKey = Boolean(kiAttrs.api_key_configured);
     const kiSched = SCHEDULE_LABELS[kiAttrs.schedule] || "Börsenzeiten (:15)";
-    const kiLastRun = kiAttrs.last_run
+    const kiNewsCount = Number(kiAttrs.news_count || 0);
+    const kiSourcesCount = Number(kiAttrs.sources_count || 0);
+    const chatUrl = (this._config.chat_url || kiAttrs.chat_url || "").trim();
+
+    const quotesAge = this._fmtElapsed(attrs.updated_at);
+    const kiAge = kiAttrs.last_run ? this._fmtElapsed(kiAttrs.last_run) : null;
+    const kiLastRunClock = kiAttrs.last_run
       ? new Date(kiAttrs.last_run).toLocaleString("de-DE", {
           day: "2-digit",
           month: "2-digit",
@@ -622,24 +670,35 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         })
       : null;
 
+    const newsTag =
+      kiNewsCount > 0
+        ? ` · ${kiNewsCount} Live-News`
+        : kiSourcesCount > 0
+        ? ` · ${kiSourcesCount} Web-Quellen`
+        : "";
+
     const kiBarHtml = kiHasKey
       ? `<div class="ki-bar" data-entity="sensor.investment_agent_ki_status">
            <div class="ki-left">
-             <strong>🤖 Gemini (${kiAttrs.model || "gemini-2.5-flash"}):</strong>
-             <span>${kiRunning ? "Prüft gerade dein Depot …" : (kiAttrs.summary || `Status: ${ki?.state || "Bereit"}`)}</span>
+             <strong>🤖 Gemini (${kiAttrs.model || "gemini-3.8-flash"}):</strong>
+             <span>${kiRunning ? (ki?.state || "Prüft gerade dein Depot …") : (kiAttrs.summary || `Status: ${ki?.state || "Bereit"}`)}</span>
              ${kiAttrs.last_error ? `<span class="neg"> · Fehler: ${kiAttrs.last_error}</span>` : ""}
            </div>
            <div class="ki-meta">
              <span>Takt: ${kiSched}</span>
-             ${kiLastRun ? `<span>· Letzter Lauf: ${kiLastRun}${kiAttrs.sources_count ? ` (${kiAttrs.sources_count} Quellen)` : ""}</span>` : ""}
+             <span>· Letzter KI-Abruf: <strong>${kiAge ? `${kiAge} (${kiLastRunClock})` : "noch kein Lauf"}</strong>${newsTag}</span>
            </div>
          </div>`
       : `<div class="ki-bar ki-setup">
            <div class="ki-left">
              <strong>🤖 Automatischer Gemini-Prüflauf bereit:</strong>
-             <span>Trage deinen Gemini API-Key unter <em>Einstellungen → Geräte & Dienste → Investment-Agent V16.38 → Konfigurieren</em> ein, um den automatischen Takt & Button zu aktivieren.</span>
+             <span>Trage deinen Gemini API-Key beim Zahnrad (⚙️) unter <em>Einstellungen → Geräte & Dienste → Investment-Agent V16.38</em> ein.</span>
            </div>
          </div>`;
+
+    const chatBtnHtml = chatUrl
+      ? `<a class="chat-btn" href="${chatUrl.replace(/"/g, "&quot;")}" target="_blank" rel="noopener noreferrer" title="Chat öffnen zum Hochladen neuer Depot-Fotos / Videos">📸 Depot-Foto (Chat)</a>`
+      : "";
 
     return `
       <div class="hero">
@@ -649,7 +708,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           <div class="hero-split">
             <span class="split-pill" data-entity="sensor.investment_agent_depot_ing">ING <strong>${this._fmtEur(depotIng)}</strong> (${ingPct} %)</span>
             <span class="split-pill" data-entity="sensor.investment_agent_depot_bison">BISON <strong>${this._fmtEur(depotBison)}</strong> (${bisonPct} %)</span>
-            <span class="split-pill muted">● ${liveHits}/${activeCount} Live</span>
+            <span class="split-pill muted">● ${liveHits}/${activeCount} Live · Kurse: <strong>${quotesAge}</strong></span>
           </div>
           <div class="alloc-bar" aria-hidden="true">
             <div class="alloc-ing" style="width:${ingPct}%"></div>
@@ -680,6 +739,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
             <button class="ai-btn ${kiRunning ? "ai-running" : ""}" data-ai-run="1" ${!kiHasKey || kiRunning ? "disabled" : ""}>
               ${kiRunning ? "🤖 Gemini prüft …" : "🤖 KI-Prüflauf (V16.38)"}
             </button>
+            ${chatBtnHtml}
             <button class="refresh-btn" data-refresh="1">${this._refreshing ? "↻ Aktualisiere …" : "↻ Kurse"}</button>
           </div>
         </div>
@@ -1034,6 +1094,20 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           cursor: pointer;
         }
         .ai-btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+        .chat-btn {
+          display: inline-flex;
+          align-items: center;
+          text-decoration: none;
+          border: 1px solid var(--divider-color);
+          background: var(--secondary-background-color, rgba(127,127,127,0.08));
+          color: var(--primary-text-color);
+          border-radius: 8px;
+          padding: 5px 11px;
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .chat-btn:hover { border-color: var(--primary-color); }
         .refresh-btn {
           border: 1px solid var(--divider-color);
           background: var(--secondary-background-color, rgba(127,127,127,0.08));

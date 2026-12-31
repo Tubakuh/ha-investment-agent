@@ -8,10 +8,12 @@
           "scan_interval": "Kurs-Abrufintervall (Minuten)",
           "webhook_id": "Geheime Webhook-ID (für Nabu Casa / externen Push)",
           "webhook_local_only": "Webhook nur lokal im Heimnetz erlauben (für Nabu Casa deaktiviert lassen)",
-          "gemini_api_key": "Gemini API-Key (optional, für automatische KI-Prüfläufe)",
-          "gemini_model": "Gemini-Modell",
+          "gemini_api_key": "Gemini API-Key (Google AI Studio – Free Tier, 0 EUR)",
+          "gemini_model": "Gemini-Modell (empfohlen: gemini-3.8-flash oder gemini-helium)",
           "ai_schedule": "Automatischer KI-Prüftakt",
-          "ai_google_search": "Google-Suche (Live-News & Risiken) für Gemini aktivieren"
+          "ai_free_news": "Kostenlose Live-News (Yahoo/Google RSS, 0 EUR – empfohlen)",
+          "ai_google_search": "Google-Suche-Tool der API (nur mit API-Billing – im Free Tier AUS lassen)",
+          "chat_url": "Chat-Link für Depot-Fotos & Videos (erscheint als Button im Dashboard)"
         }
       }
     },
@@ -22,14 +24,16 @@
   "options": {
     "step": {
       "init": {
-        "title": "Gemini KI & Zeitplan konfigurieren",
-        "description": "Hinterlege deinen Google AI Studio (Gemini) API-Key und wähle, wie oft Gemini deine Positionen automatisch nach V16.38 prüfen soll. Der Key bleibt lokal verschlüsselt in Home Assistant.",
+        "title": "Gemini KI, Live-News & Chat-Link konfigurieren",
+        "description": "Mit kostenlosen RSS-Live-News und Free-Tier-Modellen (gemini-3.8-flash / gemini-helium) entstehen 0,00 EUR Kosten. Der Chat-Link öffnet direkt deinen Chat zum Hochladen neuer Depot-Videos/Screenshots.",
         "data": {
           "scan_interval": "Kurs-Abrufintervall (Minuten)",
           "gemini_api_key": "Gemini API-Key (Google AI Studio)",
-          "gemini_model": "Gemini-Modell (empfohlen: gemini-3.8-flash oder gemini-4-carbon)",
+          "gemini_model": "Gemini-Modell (empfohlen: gemini-3.8-flash oder gemini-helium)",
           "ai_schedule": "Automatischer KI-Prüftakt",
-          "ai_google_search": "Google-Suche (Live-News & Risiken) für Gemini aktivieren"
+          "ai_free_news": "Kostenlose Live-News (Yahoo/Google RSS, 0 EUR – empfohlen)",
+          "ai_google_search": "Google-Suche-Tool der API (im kostenlosen Free Tier AUS lassen)",
+          "chat_url": "Chat-Link für Depot-Fotos & Videos (Button oben im Dashboard)"
         }
       }
     }
