@@ -381,6 +381,14 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         bison_einstand = 0.0
         bison_wert_mit_einstand = 0.0
 
+        # Zeitraum-Performance Gesamtdepot (Heute 1T · Woche 1W · Monat 1M)
+        heute_gv_acc = 0.0
+        heute_basis_acc = 0.0
+        woche_gv_acc = 0.0
+        woche_basis_acc = 0.0
+        monat_gv_acc = 0.0
+        monat_basis_acc = 0.0
+
         # 1. Alle Positionen (auch verkaufte mit aktiv=False, damit Sensoren sauber deaktivieren)
         for pos in all_positions:
             slug = pos["slug"]
@@ -473,6 +481,33 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     ing_eur += wert_eur
 
+                # Heute (1T) aus tagesaenderung_prozent
+                if tages_pct is not None and (1.0 + float(tages_pct) / 100.0) > 0.05:
+                    prev_1d = wert_eur / (1.0 + float(tages_pct) / 100.0)
+                    heute_gv_acc += wert_eur - prev_1d
+                    heute_basis_acc += prev_1d
+
+                # Woche (1W) aus 30T-Sparkline (~5 Handelstage Aktien, ~7 Tage Krypto)
+                if sparkline and len(sparkline) >= 3 and sparkline[-1] and float(sparkline[-1]) > 0:
+                    step_back = 7 if pos.get("anlageklasse") == "Krypto" else 5
+                    ref_idx = max(0, len(sparkline) - 1 - step_back)
+                    ref_px = float(sparkline[ref_idx] or 0.0)
+                    cur_px = float(sparkline[-1])
+                    if ref_px > 0:
+                        prev_1w = wert_eur * (ref_px / cur_px)
+                        woche_gv_acc += wert_eur - prev_1w
+                        woche_basis_acc += prev_1w
+
+                # Monat (1M) aus monatsaenderung_prozent (oder Fallback Sparkline[0])
+                if monats_pct is not None and (1.0 + float(monats_pct) / 100.0) > 0.05:
+                    prev_1m = wert_eur / (1.0 + float(monats_pct) / 100.0)
+                    monat_gv_acc += wert_eur - prev_1m
+                    monat_basis_acc += prev_1m
+                elif sparkline and len(sparkline) >= 2 and sparkline[0] and sparkline[-1] and float(sparkline[0]) > 0 and float(sparkline[-1]) > 0:
+                    prev_1m = wert_eur * (float(sparkline[0]) / float(sparkline[-1]))
+                    monat_gv_acc += wert_eur - prev_1m
+                    monat_basis_acc += prev_1m
+
             enriched_positions[slug] = {
                 "slug": slug,
                 "name": pos["name"],
@@ -521,6 +556,13 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         total_eur = round(total_eur, 2)
         ing_eur = round(ing_eur, 2)
         bison_eur = round(bison_eur, 2)
+
+        heute_gv_eur = round(heute_gv_acc, 2) if heute_basis_acc > 0 else None
+        heute_rendite_pct = round((heute_gv_acc / heute_basis_acc) * 100.0, 2) if heute_basis_acc > 0 else None
+        woche_gv_eur = round(woche_gv_acc, 2) if woche_basis_acc > 0 else None
+        woche_rendite_pct = round((woche_gv_acc / woche_basis_acc) * 100.0, 2) if woche_basis_acc > 0 else None
+        monat_gv_eur = round(monat_gv_acc, 2) if monat_basis_acc > 0 else None
+        monat_rendite_pct = round((monat_gv_acc / monat_basis_acc) * 100.0, 2) if monat_basis_acc > 0 else None
 
         offen_gv_eur = round(wert_mit_einstand_gesamt - einstand_gesamt, 2) if einstand_gesamt > 0 else None
         offen_rendite_pct = round(((wert_mit_einstand_gesamt - einstand_gesamt) / einstand_gesamt) * 100.0, 2) if einstand_gesamt > 0 else None
@@ -668,10 +710,13 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ],
             key=lambda x: (-x["wichtigkeit_prozent"], -x["wert_eur"]),
         )
+        kaufen_names_lower = {str(x.get("name") or "").strip().lower() for x in kaufen if isinstance(x, dict)}
         kauf_pruefen_raw = [
             s
             for s in enriched_slots
-            if s["aktiv"] and s["kategorie"] in ("KAUF_PRUEFEN", "LIMIT_KAUF")
+            if s["aktiv"]
+            and s["kategorie"] in ("KAUF_PRUEFEN", "LIMIT_KAUF", "KAUFEN")
+            and str(s.get("name") or "").strip().lower() not in kaufen_names_lower
         ]
         kauf_pruefen = sorted(
             [
@@ -704,6 +749,58 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ],
             key=lambda x: -x["wichtigkeit_prozent"],
         )
+
+        # Echtzeit-Limit- & Stopp-Wächter (prüft bei jedem 5-Minuten-Kursabruf)
+        limit_alarme: list[dict[str, Any]] = []
+        live_price_by_name: dict[str, tuple[float, str]] = {}
+        for p in enriched_positions.values():
+            if p["aktiv"] and p.get("kurs_eur"):
+                live_price_by_name[str(p["name"]).strip().lower()] = (float(p["kurs_eur"]), p.get("symbol") or "")
+        for s in enriched_slots:
+            if s["aktiv"] and s.get("kurs_eur"):
+                live_price_by_name[str(s["name"]).strip().lower()] = (float(s["kurs_eur"]), s.get("symbol") or "")
+
+        seen_alarm: set[str] = set()
+        watch_targets = list(kaufen) + [
+            s for s in enriched_slots if s["aktiv"] and s["kategorie"] in ("KAUFEN", "LIMIT_KAUF")
+        ]
+        for item in watch_targets:
+            nm = str(item.get("name") or "").strip()
+            if not nm:
+                continue
+            lp = live_price_by_name.get(nm.lower())
+            if not lp or lp[0] <= 0:
+                continue
+            cur_eur, sym = lp
+            einstieg = item.get("einstieg_eur") or item.get("limit_eur")
+            stop = item.get("stop_eur")
+            if isinstance(stop, (int, float)) and stop > 0 and cur_eur <= float(stop):
+                key = f"STOP:{nm.lower()}"
+                if key not in seen_alarm:
+                    seen_alarm.add(key)
+                    limit_alarme.append(
+                        {
+                            "typ": "STOPP_UNTERSCHRITTEN",
+                            "name": nm,
+                            "symbol": sym,
+                            "kurs_eur": round(cur_eur, 2),
+                            "ziel_eur": round(float(stop), 2),
+                        }
+                    )
+            elif isinstance(einstieg, (int, float)) and einstieg > 0 and cur_eur <= float(einstieg) * 1.002:
+                key = f"LIM:{nm.lower()}"
+                if key not in seen_alarm:
+                    seen_alarm.add(key)
+                    limit_alarme.append(
+                        {
+                            "typ": "LIMIT_ERREICHT",
+                            "name": nm,
+                            "symbol": sym,
+                            "kurs_eur": round(cur_eur, 2),
+                            "ziel_eur": round(float(einstieg), 2),
+                        }
+                    )
+
         warnungen = sorted(
             [
                 {
@@ -721,7 +818,9 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "begruendung": p["begruendung"],
                 }
                 for p in enriched_positions.values()
-                if p["aktiv"] and p["kategorie"] in ("RISIKO_HALTEN", "RESTWERT_HALTEN", "NACHKAUFEN")
+                if p["aktiv"]
+                and p["kategorie"] in ("RISIKO_HALTEN", "RESTWERT_HALTEN", "NACHKAUFEN")
+                and str(p.get("name") or "").strip().lower() not in kaufen_names_lower
             ],
             key=lambda x: -x["wichtigkeit_prozent"],
         )
@@ -731,6 +830,8 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if len(verkaufen) > 0 or len(kaufen) > 0:
             status_kurz = f"AKTION: {len(verkaufen)} Verkaufen / {len(kaufen)} Kaufen"
+        elif len(limit_alarme) > 0:
+            status_kurz = f"PREISALARM: {len(limit_alarme)} Limit/Stopp erreicht"
         elif len(verkauf_pruefen) > 0 or len(kauf_pruefen) > 0:
             status_kurz = f"Prüfbedarf: {len(verkauf_pruefen)} Verkauf / {len(kauf_pruefen)} Kauf prüfen"
         else:
@@ -740,7 +841,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "agent_version": signals_raw.get("agent_version", AGENT_VERSION),
             "run_id": signals_raw.get("run_id", "LOCAL-HA"),
-            "notify_required": bool(signals_raw.get("notify_required", False)),
+            "notify_required": bool(signals_raw.get("notify_required", False)) or len(limit_alarme) > 0,
             "status_kurz": status_kurz,
             "fx_rates": fx_rates,
             "live_hits": live_hits,
@@ -754,6 +855,12 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "ing_eur": ing_eur,
                 "bison_eur": bison_eur,
                 "halten_anzahl": halten_count,
+                "heute_gv_eur": heute_gv_eur,
+                "heute_rendite_prozent": heute_rendite_pct,
+                "woche_gv_eur": woche_gv_eur,
+                "woche_rendite_prozent": woche_rendite_pct,
+                "monat_gv_eur": monat_gv_eur,
+                "monat_rendite_prozent": monat_rendite_pct,
                 "einstand_gesamt_eur": round(einstand_gesamt, 2) if einstand_gesamt > 0 else None,
                 "einstand_bekannt_anzahl": einstand_bekannt_anzahl,
                 "offen_gv_eur": offen_gv_eur,
@@ -777,6 +884,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "verkauf_pruefen": len(verkauf_pruefen),
                 "kauf_pruefen": len(kauf_pruefen),
                 "warnungen": len(warnungen),
+                "limit_alarme": len(limit_alarme),
                 "halten": halten_count,
             },
             "handlungsbedarf": {
@@ -785,6 +893,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "verkauf_pruefen": verkauf_pruefen,
                 "kauf_pruefen": kauf_pruefen,
                 "warnungen": warnungen,
+                "limit_alarme": limit_alarme,
             },
             "schlussuebersicht": signals_raw.get(
                 "schlussuebersicht",

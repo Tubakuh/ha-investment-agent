@@ -42,8 +42,10 @@ class InvestmentHandlungsbedarfAlarmSensor(
     def is_on(self) -> bool:
         d = self.coordinator.data or {}
         c = d.get("counts") or {}
+        hb = d.get("handlungsbedarf") or {}
         return bool(
             int(c.get("verkaufen", 0)) > 0
             or int(c.get("kaufen", 0)) > 0
+            or len(hb.get("limit_alarme") or []) > 0
             or d.get("notify_required", False)
         )

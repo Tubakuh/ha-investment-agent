@@ -102,6 +102,8 @@ CRYPTO_FNG_URL = "https://api.alternative.me/fng/?limit=1"
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=5d&interval=1d"
 
 MACRO_SYMBOLS: list[tuple[str, str, str, str]] = [
+    ("dax", "^GDAXI", "DAX", ""),
+    ("sp500", "^GSPC", "S&P 500", ""),
     ("vix", "^VIX", "VIX", ""),
     ("us10y", "^TNX", "US 10J", "%"),
     ("eurusd", "EURUSD=X", "EUR/USD", ""),

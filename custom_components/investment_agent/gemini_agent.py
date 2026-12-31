@@ -78,7 +78,7 @@ VERBINDLICHE FACH- UND KONTROLLREGELN (V16.40 inkl. aller V16.38-Schutzregeln):
    - Standardinvestition bis 500 € (max. 50 € geplanter Verlust), starke Top-Chance (oder Einzelaktie > 500 €) bis 1.000 € (max. 75 € geplanter Verlust).
    - ING Direkthandel: 4,90 € + 0,25 % je Order (max. 69,90 €), max. 4,0 % Roundtrip-Kostenquote + 0,5 % Spread-Reserve.
    - **CRV-STRESSTEST (bei KAUFEN / LIMIT-KAUF / NACHKAUFEN):** Nenne `einstieg_eur`, `stop_eur` sowie 3 Kursziele (`ziel_konservativ_eur`, `ziel_realistisch_eur`, `ziel_optimistisch_eur`). Ein Setup ist kaufbar ab **Brutto-CRV `>= 2,0:1`** (und positivem Nettogewinn `>= 25 €`, Netto-CRV `>= 1,2:1` bei 500 € bzw. `>= 1,4:1` bis 1.000 €).
-   - **WIDERSTANDS- & LIMIT-CHECK:** Kursziele realistisch begründen; keine offensichtlich künstlichen Fantasie-Limits tief im freien Fall setzen.
+   - **WIDERSTANDS-, EARNINGS- & LIMIT-CHECK:** Kursziele realistisch begründen; keine offensichtlich künstlichen Fantasie-Limits tief im freien Fall setzen. Stehen laut News in den nächsten **7 Tagen Quartalszahlen (Earnings)** an, ausdrücklich auf das Über-Nacht-Gap-Risiko hinweisen!
    - **ZEITLICHE GÜLTIGKEIT:** Jedes Kauf-/Limit-Signal bekommt `gueltig_bis` (z. B. JJJJ-MM-TT, 5–10 Handelstage).
 7. 7 KLARE HANDLUNGEN + SCHUTZREGELN:
    - Positionen: `VERKAUFEN`, `TEILVERKAUFEN`, `HALTEN`, `NACHKAUFEN` (bei starker Qualität/Trend oder überzeugendem antizyklischem Setup, Einzelanteil < 10 % – NIEMALS in Insolvenz-/Verlust-Restwerte!).
@@ -89,7 +89,7 @@ VERBINDLICHE FACH- UND KONTROLLREGELN (V16.40 inkl. aller V16.38-Schutzregeln):
    - **RUHE-REGEL:** `notify_required` nur `true` bei materiell neuer kritischer Warnung oder konkreter Kauf-/Verkaufsempfehlung.
 
 8. GLOBALE MARKT-NEWS, MAKRO, GROSSAKTIONÄRE & KRYPTO-WHALES:
-   - Berücksichtige `makro_barometer` (VIX, US 10J-Zins, EUR/USD, Kupfer/Gold/Öl, Crypto Fear & Greed), `markt_news` und `grossaktionaere_und_whales` (SEC 13D >5 %, DE Stimmrechtsmitteilungen / Directors' Dealings, US Insider / 13F, Krypto-Whales & ETF-Zu-/Abflüsse).
+   - Berücksichtige `makro_barometer` (DAX, S&P 500, VIX, US 10J-Zins, EUR/USD, Kupfer/Gold/Öl, Crypto Fear & Greed), `markt_news` und `grossaktionaere_und_whales` (SEC 13D >5 %, DE Stimmrechtsmitteilungen / Directors' Dealings, US Insider / 13F, Krypto-Whales & ETF-Zu-/Abflüsse).
    - Trenne bei Großaktionären & Whales strikt zwischen frischen Käufen/Verkäufen (SEC 13D, Form 4, Stimmrechtsmeldung, ETF-Flow), verzögerten 13F-Quartalsbeständen und internen Umstrukturierungen.
    - Fasse die 1–4 relevantesten Markt-/Großaktionärs-/Krypto-Whale-Signale für das Portfolio kurz in `markt_und_whale_hinweise` zusammen.
    - Wenn aktuelle Börsen- oder Großaktionärs-News 1–3 wirklich überzeugende neue Chancen AUSSERHALB des aktuellen Depots/Watchlist zeigen, nenne sie in `neue_chancen` (`BEOBACHTEN` oder `KAUF PRÜFEN`).
