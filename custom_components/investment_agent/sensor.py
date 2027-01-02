@@ -537,11 +537,14 @@ class InvestmentMarketIntelSensor(CoordinatorEntity[InvestmentAgentCoordinator],
     def native_value(self) -> str:
         d = self.coordinator.data or {}
         intel = d.get("market_intel") or {}
+        alarm = intel.get("geopolitik_alarm") or "NORMAL"
+        n_geo = len(intel.get("geopolitik_eilmeldungen") or [])
         n_news = len(intel.get("markt_news") or [])
         n_whales = len(intel.get("grossaktionaere_whales") or [])
         vix = ((intel.get("makro") or {}).get("vix") or {}).get("wert")
         vix_txt = f" · VIX {vix}" if vix is not None else ""
-        return f"{n_news} News · {n_whales} Whales{vix_txt}"
+        prefix = "🌍 Alarm · " if alarm == "HOCH" else ""
+        return f"{prefix}{n_geo} Geo · {n_news} News · {n_whales} Whales{vix_txt}"
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -550,8 +553,12 @@ class InvestmentMarketIntelSensor(CoordinatorEntity[InvestmentAgentCoordinator],
         return {
             "updated_at": intel.get("updated_at") or d.get("updated_at"),
             "makro": intel.get("makro") or {},
-            "markt_news": (intel.get("markt_news") or [])[:12],
-            "grossaktionaere_whales": (intel.get("grossaktionaere_whales") or [])[:12],
+            "geopolitik_alarm": intel.get("geopolitik_alarm") or "NORMAL",
+            "geopolitik_grund": intel.get("geopolitik_grund") or "",
+            "geopolitik_eilmeldungen": (intel.get("geopolitik_eilmeldungen") or [])[:6],
+            "markt_news": (intel.get("markt_news") or [])[:10],
+            "grossaktionaere_whales": (intel.get("grossaktionaere_whales") or [])[:10],
+            "ki_geopolitik_einschaetzung": d.get("ki_geopolitik_einschaetzung") or "",
             "ki_markt_whale_hinweise": (d.get("ki_markt_whale_hinweise") or [])[:5],
             "ki_neue_chancen": (d.get("ki_neue_chancen") or [])[:3],
         }

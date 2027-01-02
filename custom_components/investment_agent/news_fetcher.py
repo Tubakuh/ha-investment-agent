@@ -97,6 +97,39 @@ WHALE_RSS_FEEDS: list[tuple[str, str, str, int]] = [
     ),
 ]
 
+# Geopolitik-, Energie- & Krisen-Eilmeldungen (alle 0,00 EUR, öffentlich)
+GEOPOLITIK_FEEDS: list[tuple[str, str, str, int, bool]] = [
+    (
+        "Geopolitik & Energie EN",
+        "Geopolitik/Energie",
+        GOOGLE_NEWS_US_URL.format(
+            query=quote_plus(
+                '(Iran OR Hormuz OR OPEC OR QatarEnergy OR LNG OR tariffs OR sanctions OR airstrike OR "export ban" OR blockade) (oil OR gas OR markets OR stocks OR energy) when:2d'
+            )
+        ),
+        5,
+        False,
+    ),
+    (
+        "Geopolitik & Börse DE",
+        "Geopolitik DE",
+        GOOGLE_NEWS_DE_URL.format(
+            query=quote_plus(
+                '(Iran OR Nahost OR Zölle OR Ölpreis OR Gaspreis OR LNG OR Sanktionen OR Handelskrieg OR Straße von Hormus) (Börse OR Öl OR Energie OR Wirtschaft OR Aktien) when:2d'
+            )
+        ),
+        4,
+        False,
+    ),
+    (
+        "Tagesschau Ausland",
+        "Weltlage DE",
+        "https://www.tagesschau.de/ausland/index~rss2.xml",
+        5,
+        True,  # nur markt-/krisenrelevante Schlagzeilen durchlassen
+    ),
+]
+
 SEC_EFTS_13D_URL = "https://efts.sec.gov/LATEST/search-index?forms=SC%2013D,SC%2013D/A&from=0&size=6"
 CRYPTO_FNG_URL = "https://api.alternative.me/fng/?limit=1"
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=5d&interval=1d"
@@ -110,6 +143,7 @@ MACRO_SYMBOLS: list[tuple[str, str, str, str]] = [
     ("kupfer", "HG=F", "Kupfer", "USD/lb"),
     ("gold", "GC=F", "Gold", "USD"),
     ("oel", "CL=F", "Öl WTI", "USD"),
+    ("gas", "NG=F", "Gas", "USD"),
 ]
 
 EU_TICKER_SUFFIXES = (".DE", ".F", ".MI", ".PA", ".AS", ".VI", ".SW", ".L", ".MC", ".ST")
@@ -123,9 +157,26 @@ FNG_DE_LABELS = {
 }
 
 NEWS_HEADERS = {
-    "User-Agent": "HomeAssistantInvestmentAgent/1.7 contact@example.com",
+    "User-Agent": "HomeAssistantInvestmentAgent/2.1 contact@example.com",
     "Accept": "application/rss+xml, application/xml, application/json, text/xml;q=0.9, */*;q=0.8",
 }
+
+# Muster zum Ausfiltern von Lifestyle-/Ratgeber-Rauschen aus Börsen-Feeds
+FLUFF_TITLE_RE = re.compile(
+    r"(my husband|my wife|my partner|401\(k\)|altersarmut|frauenanteil|gleichstellung|rentenalter|air taxis|urlaub|horoskop|scheidung|erbschaft)",
+    re.I,
+)
+
+# Hochrelevante Geopolitik-, Energie-, Zoll- & Krisen-Schlüsselwörter
+SHOCK_HIGH_RE = re.compile(
+    r"(iran|hormuz|hormus|qatarenergy|ras laffan|airstrike|airstrikes|strikes on|bombard|großoffensive|angriff|raketen|missile|krieg|war\b|blockade|suspends port|hafen|tanker|embargo|zoll|zölle|tariff|tariffs|export ban|exportverbot|sanktion|sanctions|atomanlage|fordo|nuclear|oil jumps|oil surges|ölpreis|gaspreis|lng|opec|fed\b|ezb|ecb|notenbank|bank run|crash|recession|rezession|china.*chip|chip.*ban)",
+    re.I,
+)
+
+SHOCK_CRITICAL_RE = re.compile(
+    r"(airstrike|airstrikes|strikes on|bombard|großoffensive|missile|raketen|hormuz|hormus|qatarenergy|ras laffan|suspends port|tanker.*ban|blockade|embargo|export ban|exportverbot|bank run|emergency rate|oil jumps|oil surges|atomanlage|fordo|15% tariff|30% tariff|importzoll|strafzoll)",
+    re.I,
+)
 
 
 def _clean_title(text: str) -> str:
@@ -135,6 +186,61 @@ def _clean_title(text: str) -> str:
 
 def _title_fingerprint(title: str) -> str:
     return re.sub(r"[^a-z0-9äöüß]+", "", title.lower())[:48]
+
+
+def _is_fluff_title(title: str) -> bool:
+    return bool(FLUFF_TITLE_RE.search(title or ""))
+
+
+def _detect_geopolitik_alarm(
+    geo_items: list[dict[str, str]],
+    markt_news: list[dict[str, str]],
+    makro: dict[str, Any],
+) -> tuple[str, str]:
+    """Bewertet akute Geopolitik-/Energie-/Zoll-Eilmeldungen (HOCH / MITTEL / NORMAL)."""
+    critical_titles: list[str] = []
+    high_count = 0
+    seen_fp: set[str] = set()
+    for it in [*geo_items, *markt_news]:
+        t = str(it.get("titel") or "")
+        fp = _title_fingerprint(t)
+        if not t or fp in seen_fp:
+            continue
+        seen_fp.add(fp)
+        if SHOCK_CRITICAL_RE.search(t):
+            critical_titles.append(t)
+            high_count += 1
+        elif SHOCK_HIGH_RE.search(t):
+            high_count += 1
+
+    vix_val = (makro.get("vix") or {}).get("wert")
+    oel_diff = (makro.get("oel") or {}).get("diff_pct")
+    gas_diff = (makro.get("gas") or {}).get("diff_pct")
+
+    macro_triggers: list[str] = []
+    if isinstance(vix_val, (int, float)) and vix_val >= 25:
+        macro_triggers.append(f"VIX {vix_val:.1f}")
+    if isinstance(oel_diff, (int, float)) and abs(oel_diff) >= 4.5:
+        macro_triggers.append(f"Öl {oel_diff:+.1f} %")
+    if isinstance(gas_diff, (int, float)) and abs(gas_diff) >= 6.0:
+        macro_triggers.append(f"Gas {gas_diff:+.1f} %")
+
+    if len(critical_titles) >= 2 or (len(critical_titles) >= 1 and bool(macro_triggers)):
+        critical_titles.sort(
+            key=lambda t: (
+                0
+                if re.search(r"(oil|öl|gas|lng|hormuz|hormus|tanker|qatarenergy|tariff|zoll|market|börse|aktie|stock)", t, re.I)
+                else 1
+            )
+        )
+        lead = critical_titles[0][:110]
+        extra = f" ({', '.join(macro_triggers)})" if macro_triggers else ""
+        return "HOCH", f"{lead}{extra}"
+    if len(critical_titles) >= 1 or high_count >= 3 or bool(macro_triggers):
+        lead = (critical_titles[0] if critical_titles else (geo_items[0]["titel"] if geo_items else "Erhöhte Marktlage"))[:110]
+        extra = f" ({', '.join(macro_triggers)})" if macro_triggers else ""
+        return "MITTEL", f"{lead}{extra}"
+    return "NORMAL", "Keine akute geopolitische Schocklage erkannt."
 
 
 def _parse_rss_items(
@@ -396,46 +502,74 @@ class FreeNewsFetcher:
             return None
 
     async def fetch_market_intel(self, *, force: bool = False) -> dict[str, Any]:
-        """Lädt Makro-Barometer, globale Börsen-News und Großaktionärs-/Krypto-Whale-Signale (30-Min-Cache)."""
+        """Lädt Makro-Barometer, Geopolitik-/Energie-Eilmeldungen, Börsen-News & Whale-Signale (30-Min-Cache)."""
         now = time.monotonic()
         if not force and self._intel_cache and (now - self._intel_cache[0]) < self._ttl_seconds:
             return self._intel_cache[1]
 
         async def _load_feed(
-            source: str, category: str, url: str, limit: int
+            source: str, category: str, url: str, limit: int, *, require_shock: bool = False
         ) -> list[dict[str, str]]:
             xml_text = await self._fetch_text(url, timeout_s=7.0)
-            return _parse_rss_items(
-                xml_text, max_items=limit, default_source=source, category=category
+            parsed = _parse_rss_items(
+                xml_text, max_items=max(limit * 2, 8), default_source=source, category=category
             )
+            filtered: list[dict[str, str]] = []
+            for it in parsed:
+                t = it.get("titel") or ""
+                if _is_fluff_title(t):
+                    continue
+                if require_shock and not SHOCK_HIGH_RE.search(t):
+                    continue
+                filtered.append(it)
+                if len(filtered) >= limit:
+                    break
+            return filtered
 
         market_tasks = [_load_feed(s, c, u, lim) for s, c, u, lim in MARKET_NEWS_FEEDS]
+        geo_tasks = [
+            _load_feed(s, c, u, lim, require_shock=req_shock)
+            for s, c, u, lim, req_shock in GEOPOLITIK_FEEDS
+        ]
         whale_tasks = [_load_feed(s, c, u, lim) for s, c, u, lim in WHALE_RSS_FEEDS]
         macro_tasks = [self._fetch_macro_symbol(k, sym, lbl, u) for k, sym, lbl, u in MACRO_SYMBOLS]
 
-        market_res, whale_res, sec_13d, macro_res, crypto_fng = await asyncio.gather(
+        market_res, geo_res, whale_res, sec_13d, macro_res, crypto_fng = await asyncio.gather(
             asyncio.gather(*market_tasks),
+            asyncio.gather(*geo_tasks),
             asyncio.gather(*whale_tasks),
             self._fetch_sec_13d(max_items=4),
             asyncio.gather(*macro_tasks),
             self._fetch_crypto_fng(),
         )
 
-        # Globale Börsen-News zusammenführen & deduplizieren (max. 12)
-        markt_news: list[dict[str, str]] = []
+        # Geopolitik-, Energie- & Zoll-Eilmeldungen zusammenführen (max. 6, kritische zuerst)
+        geo_raw: list[dict[str, str]] = []
+        seen_g: set[str] = set()
+        for idx in range(5):
+            for bucket in geo_res:
+                if idx < len(bucket):
+                    item = bucket[idx]
+                    fp = _title_fingerprint(item["titel"])
+                    if fp not in seen_g:
+                        seen_g.add(fp)
+                        geo_raw.append(item)
+        geo_raw.sort(key=lambda x: (0 if SHOCK_CRITICAL_RE.search(x.get("titel", "")) else 1))
+        geopolitik_eilmeldungen = geo_raw[:6]
+
+        # Globale Börsen-News zusammenführen & deduplizieren (max. 10, schockrelevante zuerst)
+        markt_raw: list[dict[str, str]] = []
         seen_m: set[str] = set()
         for bucket in market_res:
             for item in bucket:
                 fp = _title_fingerprint(item["titel"])
                 if fp not in seen_m:
                     seen_m.add(fp)
-                    markt_news.append(item)
-                if len(markt_news) >= 12:
-                    break
-            if len(markt_news) >= 12:
-                break
+                    markt_raw.append(item)
+        markt_raw.sort(key=lambda x: (0 if SHOCK_HIGH_RE.search(x.get("titel", "")) else 1))
+        markt_news = markt_raw[:10]
 
-        # Großaktionäre, Insider & Krypto-Whales zusammenführen (max. 12, ausgewogen gemischt)
+        # Großaktionäre, Insider & Krypto-Whales zusammenführen (max. 10, ausgewogen gemischt)
         whale_buckets: list[list[dict[str, str]]] = [sec_13d, *whale_res]
         whales: list[dict[str, str]] = []
         seen_w: set[str] = set()
@@ -447,9 +581,9 @@ class FreeNewsFetcher:
                     if fp not in seen_w:
                         seen_w.add(fp)
                         whales.append(item)
-                if len(whales) >= 12:
+                if len(whales) >= 10:
                     break
-            if len(whales) >= 12:
+            if len(whales) >= 10:
                 break
 
         makro: dict[str, Any] = {}
@@ -459,9 +593,16 @@ class FreeNewsFetcher:
         if crypto_fng is not None:
             makro["crypto_fg"] = crypto_fng
 
+        alarm_level, alarm_grund = _detect_geopolitik_alarm(
+            geopolitik_eilmeldungen, markt_news, makro
+        )
+
         intel = {
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "makro": makro,
+            "geopolitik_alarm": alarm_level,
+            "geopolitik_grund": alarm_grund,
+            "geopolitik_eilmeldungen": geopolitik_eilmeldungen,
             "markt_news": markt_news,
             "grossaktionaere_whales": whales,
         }

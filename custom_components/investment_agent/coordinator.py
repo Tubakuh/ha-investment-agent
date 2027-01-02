@@ -136,6 +136,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         self._last_market_intel = fetched_intel
                     news_count = (
                         title_news_count
+                        + len(market_intel.get("geopolitik_eilmeldungen") or [])
                         + len(market_intel.get("markt_news") or [])
                         + len(market_intel.get("grossaktionaere_whales") or [])
                     )
@@ -904,6 +905,7 @@ class InvestmentAgentCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ),
             "reconciliation": signals_raw.get("reconciliation", {}),
             "market_intel": market_intel,
+            "ki_geopolitik_einschaetzung": signals_raw.get("geopolitik_einschaetzung", ""),
             "ki_markt_whale_hinweise": signals_raw.get("markt_und_whale_hinweise", []),
             "ki_neue_chancen": signals_raw.get("neue_chancen", []),
             "positions": enriched_positions,

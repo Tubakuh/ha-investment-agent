@@ -143,13 +143,13 @@ def should_run_scheduled_review(schedule: str, local_now: datetime) -> bool:
     if schedule == AI_SCHEDULE_MARKET_HOURLY:
         if weekday < 5:
             return 8 <= hour <= 22
-        return hour in (10, 18)
+        return hour in (10, 18, 21)
     if schedule == AI_SCHEDULE_EVERY_4H:
         return hour % 4 == 0
     if schedule == AI_SCHEDULE_TWICE_DAILY:
-        return hour in (9, 16)
+        return hour in (9, 16) or (weekday == 6 and hour == 21)
     if schedule == AI_SCHEDULE_DAILY:
-        return hour == 16
+        return hour == 16 or (weekday == 6 and hour == 21)
     return False
 
 
@@ -193,17 +193,37 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
 
     # Automatischer Gemini-Zeitplan zur Minute :15 (lokale HA-Zeitzone)
+    # inkl. Sonntagabend-Vorabcheck (21:15 full) & Eilmeldungs-Krisentrigger (3h Cooldown)
     async def _scheduled_ai_tick(_now: datetime) -> None:
         if not gemini_key:
             return
         local_now = dt_util.now()
-        if should_run_scheduled_review(ai_schedule, local_now):
+        due_regular = should_run_scheduled_review(ai_schedule, local_now)
+        due_crisis = False
+        if not due_regular and ai_schedule != AI_SCHEDULE_MANUAL:
+            intel = (coordinator.data or {}).get("market_intel") or {}
+            if intel.get("geopolitik_alarm") == "HOCH":
+                last_run_raw = (coordinator.ai_status or {}).get("last_run")
+                hours_since = 999.0
+                if last_run_raw:
+                    try:
+                        last_dt = datetime.fromisoformat(str(last_run_raw))
+                        hours_since = (dt_util.utcnow() - last_dt).total_seconds() / 3600.0
+                    except ValueError:
+                        hours_since = 999.0
+                if hours_since >= 3.0:
+                    due_crisis = True
+
+        if due_regular or due_crisis:
+            run_mode = "full" if (local_now.weekday() == 6 and local_now.hour == 21) else "slim"
             _LOGGER.info(
-                "Starte automatischen Gemini-Prüflauf (Takt=%s, Stunde=%02d:15)",
+                "Starte automatischen Gemini-Prüflauf (Takt=%s, Modus=%s, Krisentrigger=%s, Stunde=%02d:15)",
                 ai_schedule,
+                run_mode,
+                due_crisis,
                 local_now.hour,
             )
-            hass.async_create_task(coordinator.async_run_ai_review(mode="slim"))
+            hass.async_create_task(coordinator.async_run_ai_review(mode=run_mode))
 
     entry.async_on_unload(
         async_track_time_change(hass, _scheduled_ai_tick, minute=15, second=0)

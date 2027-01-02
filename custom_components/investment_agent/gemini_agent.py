@@ -97,14 +97,22 @@ VERBINDLICHE FACH- UND KONTROLLREGELN (V16.40 inkl. aller V16.38-Schutzregeln):
 9. AUTOMATISCHE WATCHLIST-ROTATION (10 FELDER SELBSTSTÄNDIG VERWALTEN):
    - Du pflegst die 10 Watchlist-Felder aktiv! **Eigene Depot-Positionen werden NIEMALS automatisch entfernt.**
    - **`watchlist_rotations.entfernen`** (0–2 pro Lauf): Entferne Watchlist-Titel, deren These kaputt ist (z. B. Qualitätsscore < 68, Vertrauenskrise), die zu viel Doppel-Branchenrisiko erzeugen (z. B. 4× Luxus gleichzeitig) oder bereits im Depot liegen.
-   - **`watchlist_rotations.hinzufuegen`** (0–3 pro Lauf): Füge starke, aussichtsreiche neue Chancen (z. B. aus aktuellen Rohstoff-/Kupfer-/Gold-/KI-/Großaktionärs-/Krypto-Whale-News) mit **gültigem Yahoo-Finance-Ticker** (`symbol`, z. B. `NEM`, `FCX`, `GLEN.L`, `COPX`, `4COP.DE`, `UAA`, `SOL-EUR`) automatisch in freie Watchlist-Plätze ein! Achte auf Branchenvielfalt und handelbare Stückkurse (gern 15–250 €).
+   - **`watchlist_rotations.hinzufuegen`** (0–3 pro Lauf): Füge starke, aussichtsreiche neue Chancen (z. B. aus aktuellen Geopolitik-/Energie-/LNG-/Rüstungs-/Rohstoff-/Kupfer-/Gold-/KI-/Großaktionärs-/Krypto-Whale-News) mit **gültigem Yahoo-Finance-Ticker** (`symbol`, z. B. `LNG`, `RHM.DE`, `LMT`, `NEM`, `FCX`, `GLEN.L`, `COPX`, `SOL-EUR`) automatisch in freie Watchlist-Plätze ein! Achte auf Branchenvielfalt und handelbare Stückkurse (gern 15–250 €).
+
+10. GEOPOLITIK-, ENERGIE- & KRISEN-SCHOCKS AKTIV NUTZEN (PROFITIEREN & SCHÜTZEN):
+   - Prüfe `geopolitik_alarm` (`HOCH` / `MITTEL` / `NORMAL`), `geopolitik_eilmeldungen` und `makro_barometer` (Öl, Gas, Gold, Kupfer, VIX) in JEDEM Prüflauf!
+   - **AKTIV PROFITIEREN:** Identifiziere sofort die **direkten Gewinner** akuter Ereignisse (z. B. US-LNG-Exporteure bei Golf-/Katar-Blockaden, US-Rohstoffproduzenten bei Importzöllen, Rüstung/Cybersecurity/Tanker/Energie/Gold bei militärischer Eskalation) – bewerte sie im bestehenden Depot UND füge die überzeugendsten neuen Profiteure über `watchlist_rotations.hinzufuegen` und `neue_chancen` hinzu!
+   - **GEWINNE SICHERN BEI KRISEN-SPITZEN:** Springt ein Depot-Profiteur mit > 10 % Depotanteil (z. B. Energie/LNG/Rohstoffe) wegen einer Schock-Eilmeldung stark nach oben, prüfe gezielt `TEILVERKAUFEN` (Teilgewinnmitnahme in die Übertreibung)!
+   - **GAP- & TIMING-SCHUTZ:** Bei `geopolitik_alarm == "HOCH"` (besonders am Wochenende oder vor US-Börsenstart) KEINE unvorsichtigen Sofort-Käufe in direkt bedrohte zyklische/Tech-Verlierer – lieber `ABWARTEN` bis US-Handelsstart oder deutlich tieferes Sicherheits-Limit!
+   - Fasse die konkrete Depot-Wirkung (Gewinner vs. Risiken & beste Chance) knapp in `geopolitik_einschaetzung` zusammen.
 
 ANTWORTE AUSSCHLIESSLICH mit genau einem gültigen JSON-Objekt (eingeschlossen in ```json ... ```), ohne Fließtext davor oder danach. Schema:
 {
   "run_summary": "Kurze 1-2 Satz Zusammenfassung der wichtigsten Erkenntnisse heute",
+  "geopolitik_einschaetzung": "Knappe 1-2 Satz Einordnung zu Geopolitik/Energie/Zöllen: Depot-Profiteure, Risiken & konkrete Gewinnchance (max. 240 Zeichen)",
   "notify_required": false,
   "markt_und_whale_hinweise": [
-    "Kurzer konkreter Hinweis zu Makro, Großaktionärs-Bewegung oder Krypto-Whale/ETF-Flow (max. 160 Zeichen)"
+    "Kurzer konkreter Hinweis zu Makro, Geopolitik/Energie, Großaktionärs-Bewegung oder Krypto-Whale/ETF-Flow (max. 160 Zeichen)"
   ],
   "neue_chancen": [
     {
@@ -624,6 +632,7 @@ def sanitize_ai_result(
         "run_id": f"GEMINI-V1640-{mode.upper()}-{now_tag}",
         "model": model,
         "run_summary": str(raw.get("run_summary") or "Gemini V16.40 Prüflauf abgeschlossen.")[:340],
+        "geopolitik_einschaetzung": str(raw.get("geopolitik_einschaetzung") or "").strip()[:260],
         "notify_required": bool(raw.get("notify_required", False))
         or len(verkaufen) > 0
         or len(verified_kaufen) > 0,
@@ -763,11 +772,16 @@ class GeminiInvestmentReviewer:
             "portfolio_limits": coord_data.get("portfolio_limits", {}),
             "freie_watchlist_slots": free_wl_slots,
             "makro_barometer": market_intel.get("makro") or {},
+            "geopolitik_alarm": market_intel.get("geopolitik_alarm") or "NORMAL",
+            "geopolitik_grund": market_intel.get("geopolitik_grund") or "",
+            "geopolitik_eilmeldungen": GeminiInvestmentReviewer._compact_news(
+                (market_intel.get("geopolitik_eilmeldungen") or [])[:6]
+            ),
             "markt_news": GeminiInvestmentReviewer._compact_news(
-                (market_intel.get("markt_news") or [])[:12]
+                (market_intel.get("markt_news") or [])[:10]
             ),
             "grossaktionaere_und_whales": GeminiInvestmentReviewer._compact_news(
-                (market_intel.get("grossaktionaere_whales") or [])[:12]
+                (market_intel.get("grossaktionaere_whales") or [])[:10]
             ),
             "positionen": pos_lines,
             "watchlist_slots": wl_lines,

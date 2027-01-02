@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v2.0.2";
+const CARD_VERSION = "v2.1.0";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -1363,6 +1363,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const st = this._hass?.states["sensor.investment_agent_markt_news"];
     const a = (st && st.attributes) || {};
     const makro = a.makro || {};
+    const geoAlarm = String(a.geopolitik_alarm || "NORMAL").toUpperCase();
+    const geoGrund = String(a.geopolitik_grund || "").trim();
+    const kiGeoText = String(a.ki_geopolitik_einschaetzung || "").trim();
+    const geoNews = Array.isArray(a.geopolitik_eilmeldungen) ? a.geopolitik_eilmeldungen : [];
     const marktNews = Array.isArray(a.markt_news) ? a.markt_news : [];
     const whales = Array.isArray(a.grossaktionaere_whales) ? a.grossaktionaere_whales : [];
     const kiHints = Array.isArray(a.ki_markt_whale_hinweise) ? a.ki_markt_whale_hinweise : [];
@@ -1398,6 +1402,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       ["kupfer", "Kupfer"],
       ["gold", "Gold"],
       ["oel", "Öl"],
+      ["gas", "Gas"],
       ["us10y", "US 10J"],
     ]) {
       const m = makro[key];
@@ -1415,11 +1420,27 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       ? `<div class="macro-bar">${pills.join("")}</div>`
       : "";
 
-    const totalItems = marktNews.length + whales.length;
-    if (!macroHtml && totalItems === 0 && kiHints.length === 0) return "";
+    // 1b. Geopolitik- & Energie-Schock-Banner (nur sichtbar bei aktivem Alarm HOCH/MITTEL)
+    let geoBannerHtml = "";
+    if (geoAlarm === "HOCH" || (geoAlarm === "MITTEL" && (geoGrund || kiGeoText))) {
+      const isHigh = geoAlarm === "HOCH";
+      geoBannerHtml = `
+        <div class="geo-alert-banner ${isHigh ? "geo-high" : "geo-mid"}">
+          <div class="geo-alert-head">
+            <strong>${isHigh ? "🌍 Geopolitik-/Energie-Alarm (HOCH)" : "🌍 Geopolitik-Hinweis"}:</strong>
+            ${this._escHtml(geoGrund)}
+          </div>
+          ${kiGeoText ? `<div class="geo-alert-ki">🤖 <strong>Depot-Wirkung & Chance:</strong> ${this._escHtml(kiGeoText)}</div>` : ""}
+        </div>
+      `;
+    }
 
-    // 2. Aufklappbarer Bereich für globale Börsen-News, Großaktionäre & Krypto-Whales
+    const totalItems = geoNews.length + marktNews.length + whales.length;
+    if (!macroHtml && !geoBannerHtml && totalItems === 0 && kiHints.length === 0) return "";
+
+    // 2. Aufklappbarer Bereich für Geopolitik/Energie, globale Börsen-News, Großaktionäre & Krypto-Whales
     const allFeed = [
+      ...geoNews.map((x) => ({ ...x, _group: "GEO" })),
       ...whales.map((x) => ({
         ...x,
         _group: String(x.kategorie || "").toLowerCase().includes("krypto") ? "CRYPTO" : "WHALES",
@@ -1428,6 +1449,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     ];
 
     const filteredFeed = allFeed.filter((item) => {
+      if (this._newsTab === "GEO") return item._group === "GEO";
       if (this._newsTab === "WHALES") return item._group === "WHALES";
       if (this._newsTab === "CRYPTO") return item._group === "CRYPTO";
       if (this._newsTab === "MARKET") return item._group === "MARKET";
@@ -1437,10 +1459,11 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     const whaleCount = allFeed.filter((x) => x._group === "WHALES").length;
     const cryptoWhaleCount = allFeed.filter((x) => x._group === "CRYPTO").length;
 
-    const kiHintsHtml = kiHints.length
+    const kiHintsHtml = kiHints.length || kiGeoText
       ? `<div class="whale-ki-box">
-           <div class="whale-ki-title">🤖 KI-Einordnung (Makro, Großaktionäre & Krypto-Whales)</div>
-           <ul>${kiHints.map((h) => `<li>${this._escHtml(h)}</li>`).join("")}</ul>
+           <div class="whale-ki-title">🤖 KI-Einordnung (Geopolitik, Makro, Großaktionäre & Whales)</div>
+           ${kiGeoText ? `<div class="geo-ki-line">🌍 ${this._escHtml(kiGeoText)}</div>` : ""}
+           ${kiHints.length ? `<ul>${kiHints.map((h) => `<li>${this._escHtml(h)}</li>`).join("")}</ul>` : ""}
          </div>`
       : "";
 
@@ -1449,9 +1472,10 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
            ${kiHintsHtml}
            <div class="filters" style="margin:6px 0 8px">
              <button class="chip ${this._newsTab === "ALL" ? "active" : ""}" data-news-tab="ALL">Alle (${allFeed.length})</button>
+             ${geoNews.length ? `<button class="chip ${this._newsTab === "GEO" ? "active" : ""}" data-news-tab="GEO">🌍 Geopolitik & Energie (${geoNews.length})</button>` : ""}
              <button class="chip ${this._newsTab === "WHALES" ? "active" : ""}" data-news-tab="WHALES">🏦 Großaktionäre & SEC (${whaleCount})</button>
              <button class="chip ${this._newsTab === "CRYPTO" ? "active" : ""}" data-news-tab="CRYPTO">🐋 Krypto-Whales (${cryptoWhaleCount})</button>
-             <button class="chip ${this._newsTab === "MARKET" ? "active" : ""}" data-news-tab="MARKET">🌍 Börsen-News (${marktNews.length})</button>
+             <button class="chip ${this._newsTab === "MARKET" ? "active" : ""}" data-news-tab="MARKET">📰 Börsen-News (${marktNews.length})</button>
            </div>
            <div class="news-list">
              ${
@@ -1459,7 +1483,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
                  ? filteredFeed
                      .map((item) => {
                        const tagCls =
-                         item._group === "WHALES"
+                         item._group === "GEO"
+                           ? "nt-geo"
+                           : item._group === "WHALES"
                            ? "nt-whale"
                            : item._group === "CRYPTO"
                            ? "nt-crypto"
@@ -1487,14 +1513,14 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       totalItems > 0 || kiHints.length > 0
         ? `<div class="news-drawer">
              <button class="news-toggle" data-toggle-news="1" aria-expanded="${this._newsOpen ? "true" : "false"}">
-               <span>📰 <strong>Börsen-News, Großaktionäre & Krypto-Whales</strong> · ${marktNews.length} Markt-News · ${whales.length} Großaktionäre/Whales${kiHints.length ? ` · ${kiHints.length} KI-Hinweise` : ""}</span>
+               <span>📰 <strong>Geopolitik, Börsen-News & Whales</strong> · ${geoNews.length ? `${geoNews.length} Geo · ` : ""}${marktNews.length} Markt · ${whales.length} Whales${kiHints.length ? ` · ${kiHints.length} KI-Hinweise` : ""}</span>
                <span class="news-chev">${this._newsOpen ? "Zuklappen ▴" : "Aufklappen ▾"}</span>
              </button>
              ${drawerBodyHtml}
            </div>`
         : "";
 
-    return `${macroHtml}${drawerHtml}`;
+    return `${macroHtml}${geoBannerHtml}${drawerHtml}`;
   }
 
   _renderNewChancesSection() {
@@ -2564,6 +2590,37 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
         }
         .rank-dimmed {
           opacity: 0.68;
+        }
+        .geo-alert-banner {
+          margin-top: 8px;
+          padding: 8px 11px;
+          border-radius: 10px;
+          font-size: 11.5px;
+          line-height: 1.4;
+          color: var(--primary-text-color);
+        }
+        .geo-high {
+          border: 1px solid rgba(239,68,68,0.58);
+          background: rgba(239,68,68,0.11);
+        }
+        .geo-mid {
+          border: 1px solid rgba(245,158,11,0.50);
+          background: rgba(245,158,11,0.09);
+        }
+        .geo-alert-ki {
+          margin-top: 4px;
+          color: var(--secondary-text-color);
+        }
+        .geo-ki-line {
+          font-size: 11.5px;
+          font-weight: 600;
+          margin-bottom: 4px;
+          color: var(--primary-text-color);
+        }
+        .nt-geo {
+          color: #ef4444;
+          border-color: rgba(239,68,68,0.45);
+          background: rgba(239,68,68,0.10);
         }
       </style>
       <ha-card>${body}</ha-card>
