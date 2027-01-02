@@ -9,7 +9,7 @@
  * - Direkter „↻ Kurse aktualisieren“-Button in der Übersicht.
  */
 
-const CARD_VERSION = "v2.0.1";
+const CARD_VERSION = "v2.0.2";
 
 const TF_LABELS = {
   "1h": "1 Std.",
@@ -506,6 +506,9 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
   _renderV1640Chips(item) {
     const chips = [];
+    if (item._limitChipHtml) {
+      chips.push(item._limitChipHtml);
+    }
     if (item.strategie) {
       chips.push(`<span class="v40-chip v40-strat">${item.strategie}</span>`);
     }
@@ -597,6 +600,136 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
     return Object.values(watchBySlug).sort((a, b) => (a.slot || 99) - (b.slot || 99));
   }
 
+  _getLiveEurPrice(item) {
+    const states = this._hass?.states;
+    const slug = this._slug(item?.name || "");
+    const tryNum = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    if (states && slug) {
+      const wl = states[`sensor.inv_watch_${slug}`];
+      if (wl && wl.state !== "unavailable" && wl.state !== "unknown") {
+        const p = tryNum(wl.attributes?.kurs_eur) ?? tryNum(wl.state);
+        if (p) return p;
+      }
+      const kurs = states[`sensor.inv_kurs_${slug}`];
+      if (kurs && kurs.state !== "unavailable" && kurs.state !== "unknown") {
+        const p = tryNum(kurs.state);
+        if (p) return p;
+      }
+      const wert = states[`sensor.inv_wert_${slug}`];
+      if (wert) {
+        const p = tryNum(wert.attributes?.kurs_eur);
+        if (p) return p;
+      }
+    }
+    const sym = String(item?.symbol || "").trim().toUpperCase();
+    if (states && sym) {
+      for (const [eid, st] of Object.entries(states)) {
+        if (!eid.startsWith("sensor.inv_watch_") && !eid.startsWith("sensor.inv_wert_")) continue;
+        if (String(st.attributes?.symbol || "").trim().toUpperCase() !== sym) continue;
+        const p = tryNum(st.attributes?.kurs_eur) ?? (eid.startsWith("sensor.inv_watch_") ? tryNum(st.state) : null);
+        if (p) return p;
+      }
+    }
+    return tryNum(item?.kurs_eur);
+  }
+
+  _evalBuyLimitStatus(item, liveEurInput = null) {
+    const liveEur =
+      Number.isFinite(Number(liveEurInput)) && Number(liveEurInput) > 0
+        ? Number(liveEurInput)
+        : this._getLiveEurPrice(item);
+    const limitEur = Number(item?.limit_eur || item?.einstieg_eur || 0);
+    const stopEur = Number(item?.stop_eur || 0);
+    const zielEur = Number(item?.ziel_realistisch_eur || item?.ziel_eur || 0);
+    const gueltigBis = String(item?.gueltig_bis || "").trim();
+
+    let isExpired = false;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(gueltigBis)) {
+      const now = new Date();
+      const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      isExpired = todayIso > gueltigBis;
+    }
+
+    const isStopBroken = Boolean(liveEur && stopEur > 0 && liveEur <= stopEur);
+    const diffPct = liveEur && limitEur > 0 ? ((liveEur - limitEur) / limitEur) * 100 : null;
+    const isOverLimit = diffPct !== null && diffPct > 0.2;
+    const isRunaway =
+      isOverLimit && (diffPct > 5.0 || (zielEur > 0 && liveEur >= zielEur * 0.95));
+
+    const pDigits = (v) => (v < 1 ? 4 : 2);
+    const fmtDiff = (d) => `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1).replace(".", ",")} %`;
+
+    if (isExpired) {
+      return {
+        status: "EXPIRED",
+        canBuyNow: false,
+        dimmed: true,
+        liveEur,
+        limitEur,
+        diffPct,
+        chipHtml: `<span class="v40-chip v40-lim-bad">⌛ Signal abgelaufen (${this._escHtml(gueltigBis)}) – nicht mehr gültig</span>`,
+      };
+    }
+    if (isStopBroken) {
+      return {
+        status: "STOP_BROKEN",
+        canBuyNow: false,
+        dimmed: true,
+        liveEur,
+        limitEur,
+        diffPct,
+        chipHtml: `<span class="v40-chip v40-lim-bad">⛔ Aktuell <strong>${this._fmtEur(liveEur, pDigits(liveEur))}</strong> ≤ Stopp ${this._fmtEur(stopEur, pDigits(stopEur))} – nicht kaufen</span>`,
+      };
+    }
+    if (isRunaway) {
+      return {
+        status: "RUNAWAY",
+        canBuyNow: false,
+        dimmed: true,
+        liveEur,
+        limitEur,
+        diffPct,
+        chipHtml: `<span class="v40-chip v40-lim-bad">🚫 Aktuell <strong>${this._fmtEur(liveEur, pDigits(liveEur))}</strong> (${fmtDiff(diffPct)} über Limit ${this._fmtEur(limitEur, pDigits(limitEur))}) – nicht mehr empfehlenswert</span>`,
+      };
+    }
+    if (isOverLimit) {
+      return {
+        status: "OVER_LIMIT",
+        canBuyNow: false,
+        dimmed: false,
+        liveEur,
+        limitEur,
+        diffPct,
+        chipHtml: `<span class="v40-chip v40-lim-wait">⏸️ Aktuell <strong>${this._fmtEur(liveEur, pDigits(liveEur))}</strong> → Limit ${this._fmtEur(limitEur, pDigits(limitEur))} (${fmtDiff(diffPct)} zu hoch – nicht teurer kaufen)</span>`,
+      };
+    }
+    if (liveEur && limitEur > 0) {
+      return {
+        status: "IN_LIMIT",
+        canBuyNow: true,
+        dimmed: false,
+        liveEur,
+        limitEur,
+        diffPct,
+        chipHtml: `<span class="v40-chip v40-lim-ok">✅ Aktuell <strong>${this._fmtEur(liveEur, pDigits(liveEur))}</strong> ≤ Limit ${this._fmtEur(limitEur, pDigits(limitEur))} (${fmtDiff(diffPct)}) – im Kaufbereich</span>`,
+      };
+    }
+    return {
+      status: "OPEN",
+      canBuyNow: true,
+      dimmed: false,
+      liveEur,
+      limitEur,
+      diffPct,
+      chipHtml: liveEur
+        ? `<span class="v40-chip">Aktuell <strong>${this._fmtEur(liveEur, pDigits(liveEur))}</strong></span>`
+        : "",
+    };
+  }
+
   _buildRankedRecommendations(attrs) {
     const items = [];
     const vk = attrs.verkaufen || [];
@@ -629,21 +762,71 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       const slug = this._slug(i.name);
       const posEnt = `sensor.inv_wert_${slug}`;
       const isExistingPos = i.handlung === "NACHKAUFEN" || Boolean(this._hass?.states?.[posEnt]);
+      const st = this._evalBuyLimitStatus(i);
+      const lim = st.limitEur || 0;
+      const baseImp = Number(i.wichtigkeit_prozent ?? 92);
+
+      let badge = i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF (V16.40)" : i.handlung === "NACHKAUFEN" ? "NACHKAUF (V16.40)" : "KAUFEN (V16.40)";
+      let badgeCls = "b-cyan";
+      let barColor = "#06b6d4";
+      let accentCls = "accent-cyan";
+      let signalCls = "signal-buy-blink";
+      let wichtigkeit = baseImp;
+
+      if (st.status === "EXPIRED") {
+        badge = "ABGELAUFEN";
+        badgeCls = "b-muted";
+        barColor = "#94a3b8";
+        accentCls = "accent-muted rank-dimmed";
+        signalCls = "";
+        wichtigkeit = Math.min(baseImp, 30);
+      } else if (st.status === "STOP_BROKEN") {
+        badge = "NICHT KAUFEN (STOPP)";
+        badgeCls = "b-red";
+        barColor = "#94a3b8";
+        accentCls = "accent-muted rank-dimmed";
+        signalCls = "";
+        wichtigkeit = Math.min(baseImp, 30);
+      } else if (st.status === "RUNAWAY") {
+        badge = "NICHT KAUFEN (ÜBER LIMIT)";
+        badgeCls = "b-muted";
+        barColor = "#94a3b8";
+        accentCls = "accent-muted rank-dimmed";
+        signalCls = "";
+        wichtigkeit = Math.min(baseImp, 35);
+      } else if (st.status === "OVER_LIMIT") {
+        badge = "ÜBER LIMIT (WARTEN)";
+        badgeCls = "b-amber";
+        barColor = "#f59e0b";
+        accentCls = "accent-amber";
+        signalCls = "";
+      } else if (st.status === "IN_LIMIT" && i.handlung === "LIMIT-KAUF") {
+        badge = "LIMIT ERREICHT (V16.40)";
+      }
+
+      const liveStr = st.liveEur ? `Aktuell ${this._fmtEur(st.liveEur, st.liveEur < 1 ? 4 : 2)}` : "";
+      const qtyStr = i.menge ? `${i.menge} Stk.` : i.sizing?.stueck ? `${i.sizing.stueck} Stk.` : "";
+      const rightTop = lim > 0 ? `Limit ${this._fmtEur(lim, lim < 1 ? 4 : 2)}` : liveStr || this._fmtEur(i.kurs_eur);
+      const rightSub = [liveStr && lim > 0 ? liveStr : "", qtyStr].filter(Boolean).join(" · ") || "Freigegeben";
+
       items.push({
         ...i,
         side: "BUY",
         order: true,
-        badge: i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF (V16.40)" : i.handlung === "NACHKAUFEN" ? "NACHKAUF (V16.40)" : "KAUFEN (V16.40)",
-        badgeCls: "b-cyan",
-        barColor: "#06b6d4",
-        accentCls: "accent-cyan",
-        signalCls: "signal-buy-blink",
-        wichtigkeit: Number(i.wichtigkeit_prozent ?? 92),
+        canBuyNow: st.canBuyNow,
+        buyStatus: st.status,
+        _limitChipHtml: st.chipHtml,
+        badge,
+        badgeCls,
+        barColor,
+        accentCls,
+        signalCls,
+        wichtigkeit,
         name: i.name,
         isin: i.isin,
         entityId: isExistingPos ? posEnt : `sensor.inv_watch_${slug}`,
-        rightTop: i.limit_eur || i.einstieg_eur ? `Limit ${this._fmtEur(i.limit_eur || i.einstieg_eur)}` : this._fmtEur(i.kurs_eur),
-        rightSub: i.menge ? `${i.menge} Stk.` : "Freigegeben",
+        rightTop,
+        rightSub,
         text: i.begruendung || "Verifizierte Kaufempfehlung nach V16.40.",
       });
     });
@@ -676,36 +859,95 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
 
     kp.forEach((i, idx) => {
       const isDirectBuy = i.kategorie === "LIMIT_KAUF" || i.kategorie === "KAUFEN" || i.handlung === "LIMIT-KAUF" || i.handlung === "KAUFEN";
+      const st = this._evalBuyLimitStatus(i);
+      const lim = st.limitEur || 0;
+      const baseImp = Number(i.wichtigkeit_prozent ?? Math.max(54, 74 - idx * 6));
+
+      let badge = i.kategorie === "LIMIT_KAUF" || i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF" : i.kategorie === "KAUFEN" ? "KAUFEN" : "Kauf prüfen";
+      let badgeCls = isDirectBuy ? "b-cyan" : "b-blue";
+      let barColor = isDirectBuy ? "#06b6d4" : "#3b82f6";
+      let accentCls = isDirectBuy ? "accent-cyan" : "accent-blue";
+      let signalCls = isDirectBuy && st.canBuyNow ? "signal-buy-blink" : "";
+      let wichtigkeit = baseImp;
+
+      if (st.status === "EXPIRED") {
+        badge = "ABGELAUFEN";
+        badgeCls = "b-muted";
+        barColor = "#94a3b8";
+        accentCls = "accent-muted rank-dimmed";
+        signalCls = "";
+        wichtigkeit = Math.min(baseImp, 28);
+      } else if (st.status === "STOP_BROKEN") {
+        badge = "NICHT KAUFEN (STOPP)";
+        badgeCls = "b-red";
+        barColor = "#94a3b8";
+        accentCls = "accent-muted rank-dimmed";
+        signalCls = "";
+        wichtigkeit = Math.min(baseImp, 28);
+      } else if (st.status === "RUNAWAY") {
+        badge = "NICHT KAUFEN (ÜBER LIMIT)";
+        badgeCls = "b-muted";
+        barColor = "#94a3b8";
+        accentCls = "accent-muted rank-dimmed";
+        signalCls = "";
+        wichtigkeit = Math.min(baseImp, 32);
+      } else if (st.status === "OVER_LIMIT" && isDirectBuy) {
+        badge = "ÜBER LIMIT (WARTEN)";
+        badgeCls = "b-amber";
+        barColor = "#f59e0b";
+        accentCls = "accent-amber";
+        signalCls = "";
+      }
+
+      const liveStr = st.liveEur ? `Aktuell ${this._fmtEur(st.liveEur, st.liveEur < 1 ? 4 : 2)}` : "";
+      const qtyStr = i.sizing?.stueck ? `${i.sizing.stueck} Stk.` : "";
+      const rightTop = lim > 0 ? `Limit ${this._fmtEur(lim, lim < 1 ? 4 : 2)}` : liveStr || this._fmtEur(i.kurs_eur);
+      const rightSub = [liveStr && lim > 0 ? liveStr : "", qtyStr].filter(Boolean).join(" · ") || "Kandidat";
+
       items.push({
         ...i,
         side: "BUY",
         order: false,
-        badge: i.kategorie === "LIMIT_KAUF" || i.handlung === "LIMIT-KAUF" ? "LIMIT-KAUF" : i.kategorie === "KAUFEN" ? "KAUFEN" : "Kauf prüfen",
-        badgeCls: isDirectBuy ? "b-cyan" : "b-blue",
-        barColor: isDirectBuy ? "#06b6d4" : "#3b82f6",
-        accentCls: isDirectBuy ? "accent-cyan" : "accent-blue",
-        signalCls: isDirectBuy ? "signal-buy-blink" : "",
-        wichtigkeit: Number(i.wichtigkeit_prozent ?? Math.max(54, 74 - idx * 6)),
+        canBuyNow: isDirectBuy && st.canBuyNow,
+        buyStatus: st.status,
+        _limitChipHtml: st.chipHtml,
+        badge,
+        badgeCls,
+        barColor,
+        accentCls,
+        signalCls,
+        wichtigkeit,
         name: i.name,
         isin: i.isin,
         entityId: `sensor.inv_watch_${this._slug(i.name)}`,
-        rightTop: i.einstieg_eur ? `Limit ${this._fmtEur(i.einstieg_eur)}` : this._fmtEur(i.kurs_eur),
-        rightSub: i.sizing?.stueck ? `${i.sizing.stueck} Stk. (${this._fmtEur(i.sizing.kurswert_eur, 0)})` : "Kandidat",
+        rightTop,
+        rightSub,
         text: i.bedingung || i.begruendung || "Bodenbildung & V16.40-Prüfung abwarten.",
       });
     });
 
     wn.forEach((i) => {
       const isAddBuy = i.handlung === "NACHKAUFEN" || i.kategorie === "NACHKAUFEN";
+      const st = isAddBuy ? this._evalBuyLimitStatus(i) : null;
+      const allowBlink = isAddBuy && st?.canBuyNow;
       items.push({
         ...i,
         side: isAddBuy ? "BUY" : "RISK",
         order: false,
-        badge: isAddBuy ? "NACHKAUFEN" : (i.aktion_label || "Risiko / Restwert"),
-        badgeCls: isAddBuy ? "b-cyan" : "b-muted",
-        barColor: isAddBuy ? "#06b6d4" : "#94a3b8",
-        accentCls: isAddBuy ? "accent-cyan" : "accent-muted",
-        signalCls: isAddBuy ? "signal-buy-blink" : "",
+        canBuyNow: Boolean(allowBlink),
+        buyStatus: st?.status,
+        _limitChipHtml: st?.chipHtml || "",
+        badge: isAddBuy
+          ? st?.status === "RUNAWAY"
+            ? "NICHT NACHKAUFEN (ÜBER LIMIT)"
+            : st?.status === "OVER_LIMIT"
+            ? "ÜBER LIMIT (WARTEN)"
+            : "NACHKAUFEN"
+          : (i.aktion_label || "Risiko / Restwert"),
+        badgeCls: allowBlink ? "b-cyan" : st?.status === "OVER_LIMIT" ? "b-amber" : "b-muted",
+        barColor: allowBlink ? "#06b6d4" : st?.status === "OVER_LIMIT" ? "#f59e0b" : "#94a3b8",
+        accentCls: allowBlink ? "accent-cyan" : st?.status === "OVER_LIMIT" ? "accent-amber" : "accent-muted",
+        signalCls: allowBlink ? "signal-buy-blink" : "",
         wichtigkeit: Number(i.wichtigkeit_prozent ?? (Number(i.wert_eur || 0) > 500 ? 55 : 35)),
         name: i.name,
         isin: i.isin,
@@ -822,12 +1064,23 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
       return true;
     });
 
+    const actionableBuyCount = allRanked.filter((r) => r.side === "BUY" && r.order && r.canBuyNow).length;
+    const waitingLimitCount = allRanked.filter((r) => r.side === "BUY" && r.order && r.buyStatus === "OVER_LIMIT").length;
+
     const summarySignalCls =
-      vk.length > 0 ? "summary-active signal-sell-pulse" : kf.length > 0 ? "summary-buy signal-buy-blink" : "";
+      vk.length > 0
+        ? "summary-active signal-sell-pulse"
+        : actionableBuyCount > 0
+        ? "summary-buy signal-buy-blink"
+        : "";
     const summaryBanner =
-      vk.length > 0 || kf.length > 0
+      vk.length > 0 || actionableBuyCount > 0
         ? `<div class="summary-banner ${summarySignalCls}">
-             <strong>V16.40 Handlungsbedarf aktiv:</strong> ${vk.length} Verkaufs-Signal(e) · ${kf.length} Kauf-/Limit-Signal(e) – bitte Broker-Kurs & Details unten prüfen (keine automatische Order).
+             <strong>V16.40 Handlungsbedarf aktiv:</strong> ${vk.length} Verkaufs-Signal(e) · ${actionableBuyCount} sofort/im Limit kaufbar${waitingLimitCount > 0 ? ` · ${waitingLimitCount} über Limit (warten)` : ""} – bitte Broker-Kurs & Details unten prüfen (keine automatische Order).
+           </div>`
+        : waitingLimitCount > 0
+        ? `<div class="summary-banner">
+             <strong>⏸️ Limit-Kauf(e) warten:</strong> ${waitingLimitCount} Limit-Empfehlung(en) liegen aktuell <strong>über dem Einstiegslimit</strong> – nicht teurer kaufen, sondern erst ab Erreichen des Limits einsteigen.
            </div>`
         : `<div class="summary-banner">
              <strong>Zusammenfassung:</strong> Aktuell <strong>0 freigegebene Sofort-Orders</strong> (weder sofort verkaufen noch sofort kaufen). Unten stehen alle <strong>${vp.length} Verkaufs- & ${kp.length} Kaufprüfungen</strong> sortiert nach <strong>Handlungs-Priorität (%)</strong>.
@@ -1564,14 +1817,35 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           s.kategorie === "LIMIT_KAUF" ||
           s.handlung === "KAUFEN" ||
           s.handlung === "LIMIT-KAUF";
+        const wlLimitSt = s.einstieg_eur || s.limit_eur ? this._evalBuyLimitStatus(s, price) : null;
+        const wlBlink = isWlBuy && (!wlLimitSt || wlLimitSt.canBuyNow);
+        let wlBadgeLabel = badge.label;
+        let wlBadgeCls = wlBlink ? "b-cyan" : badge.cls;
+        if (wlLimitSt?.status === "EXPIRED") {
+          wlBadgeLabel = "Abgelaufen";
+          wlBadgeCls = "b-muted";
+        } else if (wlLimitSt?.status === "STOP_BROKEN") {
+          wlBadgeLabel = "Stopp verletzt";
+          wlBadgeCls = "b-red";
+        } else if (wlLimitSt?.status === "RUNAWAY") {
+          wlBadgeLabel = "Über Limit";
+          wlBadgeCls = "b-muted";
+        } else if (wlLimitSt?.status === "OVER_LIMIT" && isWlBuy) {
+          wlBadgeLabel = "Über Limit (Warten)";
+          wlBadgeCls = "b-amber";
+        } else if (wlLimitSt?.status === "IN_LIMIT" && isWlBuy) {
+          wlBadgeLabel = "Limit erreicht";
+          wlBadgeCls = "b-cyan";
+        }
+        const slotForChips = wlLimitSt ? { ...s, _limitChipHtml: wlLimitSt.chipHtml } : s;
         return `
-          <div class="stock-card ${isWlBuy ? "signal-buy-blink" : ""}" data-entity="${s.entityId || ""}">
+          <div class="stock-card ${wlBlink ? "signal-buy-blink" : ""} ${wlLimitSt?.dimmed ? "rank-dimmed" : ""}" data-entity="${s.entityId || ""}">
             <div class="sc-head">
               <div class="sc-id">
                 <div class="sc-name">${this._renderNameLink(s, `<span class="slot-num">#${s.slot}</span> `)}</div>
                 <div class="sc-meta">${s.symbol}</div>
               </div>
-              <span class="badge ${isWlBuy ? "b-cyan" : badge.cls}">${badge.label}</span>
+              <span class="badge ${wlBadgeCls}">${wlBadgeLabel}</span>
             </div>
 
             <div class="sc-price-row">
@@ -1586,7 +1860,7 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
               ${this._buildAreaChartSvg(ser, "w_" + (s.slug || s.slot), false)}
             </div>
 
-            ${this._renderV1640Chips(s)}
+            ${this._renderV1640Chips(slotForChips)}
             ${s.bedingung ? `<div class="sc-note">${s.bedingung}</div>` : ""}
 
             <div class="sc-foot">
@@ -2269,6 +2543,27 @@ class InvestmentAgentPortfolioCard extends HTMLElement {
           text-decoration: none;
           display: inline-flex;
           align-items: center;
+        }
+        .v40-lim-ok {
+          color: #06b6d4;
+          border-color: rgba(6,182,212,0.55);
+          background: rgba(6,182,212,0.12);
+          font-weight: 600;
+        }
+        .v40-lim-wait {
+          color: #f59e0b;
+          border-color: rgba(245,158,11,0.55);
+          background: rgba(245,158,11,0.12);
+          font-weight: 600;
+        }
+        .v40-lim-bad {
+          color: #ef4444;
+          border-color: rgba(239,68,68,0.45);
+          background: rgba(239,68,68,0.10);
+          font-weight: 600;
+        }
+        .rank-dimmed {
+          opacity: 0.68;
         }
       </style>
       <ha-card>${body}</ha-card>
